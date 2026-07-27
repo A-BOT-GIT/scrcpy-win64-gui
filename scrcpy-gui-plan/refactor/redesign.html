@@ -1,0 +1,692 @@
+<!DOCTYPE html>
+<!--
+  本原型依据 ARCHITECTURE.md（候选 B 左右分栏 + 10 项已拍板决策）与 ui/theme.py 的
+  COLOR_* / THEME_QSS token 生成，仅供视觉评审，不含任何业务 / 逻辑代码。
+  实现要点可视化：左右分栏（左参数 60% / 右命令+日志常驻 40%）、基础|专家分层、
+  裁剪/捕获方向/无视频归基础层、顶部红条错误横幅、wifiOpt 覆盖 Toast、窗口 ≥1100px、
+  <1100px 降级为上下布局（右栏下移）。交互为原型示意（connStateChanged / runStateChanged
+  等信号以 UI 状态切换模拟），不调用真实 adb / scrcpy。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>scrcpy GUI v4.0 · 重构原型（候选 B）</title>
+<style>
+  :root{
+    --bg:#0f0f12;          /* 主窗口底（提亮，降低与绿的刺眼对比） */
+    --card:#16161a;        /* 卡片 / 分组 */
+    --panel:#0a0a0d;       /* 命令预览 / 日志内嵌底（与 theme.py 一致） */
+    --bar:#0e0e11;         /* 标题栏 / 状态栏底 */
+    --text:#e8e8ed;        /* 主文字 */
+    --text-mid:#d4d4db;    /* 次级文字 */
+    --text-dim:#9ca3af;    /* 标签 / 说明（压暗，主文字更突出） */
+    --border:#252529;      /* 控件边框 */
+    --hairline:#252529;    /* 发丝线 / 分隔 */
+    --accent:#34d399;      /* 强调翠绿（降饱和+提亮，不再抢焦点） */
+    --accent-hover:#4ade80;
+    --warn:#F59E0B;        /* WARN 琥珀 */
+    --error:#f87171;       /* ERROR 红 */
+    /* 来自 theme.py THEME_QSS 的衍生色（同样集中为 token，不散落硬编码） */
+    --accent-ink:#053027;        /* 翠绿按钮上的深绿文字（配套 #34d399） */
+    --accent-ink-dim:#134e3a;    /* 置灰启动文字 */
+    --launch-disabled:#134e2f;   /* 置灰启动底 */
+    --hover-bg:#1f1f24;          /* 按钮悬停底 */
+    --hover-border:#3a3a40;      /* 按钮悬停边 */
+    --disabled-text:#52525b;     /* 禁用态文字 */
+    --radius:10px;
+    --radius-sm:8px;
+    --font-ui:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+    --font-mono:Consolas,Menlo,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--panel); color:var(--text);
+    font-family:var(--font-ui); font-size:13px;
+    display:flex; align-items:flex-start; justify-content:center;
+    padding:20px; min-height:100vh;
+  }
+
+  /* ---------- 窗口外壳 ---------- */
+  .window{
+    width:min(1180px,100%); max-height:94vh;
+    display:flex; flex-direction:column;
+    background:var(--bg);
+    border:1px solid var(--border); border-radius:12px; overflow:hidden;
+    box-shadow:0 24px 70px rgba(0,0,0,.55);
+  }
+
+  /* ---------- 标题栏 ---------- */
+  .titlebar{
+    flex:none; display:flex; align-items:center; gap:10px;
+    height:42px; padding:0 12px;
+    background:var(--bar); border-bottom:1px solid var(--hairline);
+  }
+  .brand-dot{ width:10px; height:10px; border-radius:50%; background:var(--accent);
+    box-shadow:0 0 8px var(--accent); flex:none; }
+  .titlebar h1{ font-size:14px; font-weight:600; margin:0; color:var(--text); letter-spacing:.02em; }
+  .titlebar .ver{ font-size:12px; color:var(--text-dim); margin-left:2px; }
+  .titlebar .spacer{ flex:1; }
+  .win-dots{ display:flex; gap:8px; align-items:center; }
+  .wd{ width:12px; height:12px; border-radius:50%; background:var(--text-dim); flex:none; }
+  .wd.hollow{ background:transparent; border:1px solid var(--text-dim); }
+  .wd.hollow:hover{ border-color:var(--error); background:var(--error); }
+
+  /* ---------- 顶部错误红条 ---------- */
+  .error-banner{
+    display:none; flex:1 1 auto; align-items:center; gap:12px;
+    padding:9px 16px; font-size:13px; background:var(--bg);
+    background:color-mix(in srgb, var(--error) 10%, var(--bg));
+    border-bottom:1px solid var(--error); color:var(--error);
+  }
+  .error-banner.show{ display:flex; }
+  .error-banner b{ font-weight:600; }
+  .error-banner .link{ text-decoration:underline; cursor:pointer; margin-left:4px; }
+  .error-banner .x{ margin-left:auto; cursor:pointer; font-size:16px; line-height:1; opacity:.85; }
+  .error-banner .x:hover{ opacity:1; }
+
+  /* ---------- 主体左右分栏 ---------- */
+  .body{ flex:1 1 auto; display:flex; gap:14px; padding:14px; overflow:auto; align-items:flex-start; }
+  .left{ flex:1; min-width:0; }
+  .right{ flex:0 0 40%; display:flex; flex-direction:column; gap:12px; min-width:300px; }
+
+  /* ---------- 设备栏 ---------- */
+  .device-bar{
+    display:flex; flex-direction:column; align-items:stretch; gap:6px;
+    background:var(--card); border:1px solid var(--hairline);
+    border-radius:var(--radius-sm); padding:12px 20px; margin-bottom:8px;
+  }
+  .device-bar .device-label{ font-size:13px; font-weight:600; color:var(--text); }
+  .device-bar-row{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .chip{ display:inline-flex; align-items:center; gap:8px;
+    background:var(--card); border:1px solid var(--border); border-radius:999px; padding:4px 12px 4px 10px; }
+  .dot-online{ width:8px; height:8px; border-radius:50%; background:var(--accent);
+    box-shadow:0 0 6px var(--accent); flex:none; }
+  .chip select{ background:transparent; border:none; color:var(--text); font:inherit;
+    font-size:13px; padding:2px 2px; outline:none; cursor:pointer; }
+  .device-bar label{ font-size:12px; color:var(--text-dim); }
+  .device-bar .ip{ background:var(--bg); border:1px solid var(--border); border-radius:var(--radius-sm);
+    color:var(--text); padding:6px 10px; font:inherit; font-size:13px; width:150px; outline:none; }
+  .device-bar .ip:focus{ border-color:var(--accent); }
+  .device-bar .port{ width:70px; text-align:center; }
+  .device-bar .grow{ flex:1; }
+  /* 连接区三层：标签 / 端口分隔 */
+  .device-bar .device-tag{ font-size:13px; font-weight:600; color:var(--text); }
+  .device-bar .port-sep{ color:var(--text-dim); font-size:13px; align-self:center; }
+
+  /* ---------- 预设栏（设备栏 → 预设 → 基础|专家） ---------- */
+  .preset-bar{
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    background:var(--card); border:1px solid var(--hairline);
+    border-radius:var(--radius-sm); padding:12px 20px; margin-bottom:8px;
+  }
+  .preset-bar .preset-label{ font-size:12px; color:var(--text-dim); }
+  .preset-bar .btn-manage{
+    font-size:12px; padding:5px 12px; border:1px solid var(--hairline);
+    background:transparent; color:var(--text-dim); transition:.15s;
+  }
+  .preset-bar .btn-manage:hover:not(:disabled){ color:var(--accent); border-color:var(--accent); }
+
+  /* ---------- 分段控件 ---------- */
+  .segmented{ display:inline-flex; background:var(--card); border:1px solid var(--hairline);
+    border-radius:var(--radius-sm); padding:3px; gap:3px; margin-bottom:14px; }
+  .seg{ border:none; background:transparent; color:var(--text-dim); font:inherit; font-size:13px;
+    padding:6px 22px; border-radius:6px; cursor:pointer; transition:.15s; }
+  .seg:hover{ color:var(--text-mid); }
+  .seg.active{ background:var(--accent); color:var(--accent-ink); font-weight:600; }
+
+  /* ---------- 分组卡片 ---------- */
+  .card{ background:var(--card); border:1px solid var(--hairline); border-radius:var(--radius);
+    padding:14px 16px; margin-bottom:12px; }
+  .card-title{ font-size:12px; color:var(--text-dim); font-weight:600; letter-spacing:.04em;
+    text-transform:uppercase; margin:0 0 12px; }
+  .row{ display:flex; align-items:flex-end; gap:14px; flex-wrap:wrap; margin-bottom:12px; }
+  .row:last-child{ margin-bottom:0; }
+  .field{ display:flex; flex-direction:column; gap:6px; }
+  .field > span{ font-size:12px; color:var(--text-dim); }
+  .hint{ font-size:11px; color:var(--text-dim); opacity:.85; margin:2px 0 0; line-height:1.5; }
+  .group-desc{ font-size:12px; color:var(--text-dim); margin:4px 0 12px; line-height:1.5; }
+
+  /* ---------- 输入 / 下拉 ---------- */
+  input[type=text], input[type=number], select{
+    background:var(--bg); border:1px solid var(--border); border-radius:var(--radius-sm);
+    color:var(--text); padding:7px 10px; font:inherit; font-size:13px; outline:none; transition:.15s;
+  }
+  input:focus, select:focus{ border-color:var(--accent); }
+  select{ cursor:pointer; }
+
+  /* ---------- 按钮 ---------- */
+  button{ font:inherit; font-size:13px; cursor:pointer; border-radius:var(--radius-sm);
+    border:1px solid var(--border); background:var(--card); color:var(--text);
+    padding:7px 14px; transition:.15s; }
+  button:hover:not(:disabled){ background:var(--hover-bg); border-color:var(--hover-border); }
+  button:disabled{ color:var(--disabled-text); background:var(--card); cursor:not-allowed; }
+  .btn-launch{ background:var(--accent); color:var(--accent-ink); font-weight:600; border:none; }
+  .btn-launch:hover:not(:disabled){ background:var(--accent-hover); }
+  .btn-launch:disabled{ background:var(--launch-disabled); color:var(--accent-ink-dim); }
+  .btn-stop{ background:transparent; border:1px solid var(--border); color:var(--text); }
+  .btn-stop:hover:not(:disabled){ border-color:var(--error); color:var(--error); }
+  /* 一键快捷：自动无线连接投屏（翠绿实底白字，主操作辨识度） */
+  .btn-auto-wifi{
+    flex:1 1 auto; width:100%; display:flex; align-items:center; justify-content:center; gap:8px;
+    background:var(--accent); color:var(--text); font-weight:600;
+    border:1px solid var(--accent); border-radius:var(--radius-sm);
+    padding:9px 14px; font-size:13px; cursor:pointer; transition:.15s; margin-bottom:14px;
+  }
+  .btn-auto-wifi:hover:not(:disabled){ background:var(--accent-hover); border-color:var(--accent-hover); }
+  .btn-auto-wifi:disabled{ background:var(--launch-disabled); color:var(--accent-ink-dim); border-color:transparent; cursor:not-allowed; }
+
+  /* ---------- 开关（替代 QCheckBox） ---------- */
+  .toggle{ display:inline-flex; align-items:center; gap:9px; cursor:pointer; font-size:13px; color:var(--text-mid); }
+  .toggle input{ display:none; }
+  .knob{ width:38px; height:22px; border-radius:11px; background:var(--border); position:relative;
+    transition:.2s; flex:none; }
+  .knob::after{ content:""; position:absolute; top:2px; left:2px; width:18px; height:18px;
+    border-radius:50%; background:var(--text); transition:.2s; }
+  .toggle input:checked + .knob{ background:var(--accent); }
+  .toggle input:checked + .knob::after{ left:18px; background:var(--accent-ink); }
+  .opt-line{ display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+  .opt-line:last-child{ margin-bottom:0; }
+
+  /* ---------- 连接区：结构化子组（重构） ---------- */
+  .conn-group{ display:flex; flex-direction:column; gap:12px; }
+  .conn-row{ display:flex; align-items:center; gap:14px; flex-wrap:wrap; }
+  /* 无线优化预设：小字、不独占整行 */
+  .conn-opt{ font-size:12px; color:var(--text-dim); margin:0; }
+  /* 切回 USB：次要操作，文字链接样式 */
+  .btn-link{ border:none; background:transparent; color:var(--text-dim);
+    font-size:12px; padding:5px 10px; border-radius:var(--radius-sm); }
+  .btn-link:hover:not(:disabled){ color:var(--text-mid); background:var(--hover-bg); border-color:transparent; }
+  /* 发丝线分隔子组 */
+  .hairline{ height:1px; background:var(--hairline); margin:1px 0; }
+  /* 折叠式提示条 */
+  .collapsible-hint{ font-size:11px; margin:0; }
+  .collapsible-hint summary{ list-style:none; cursor:pointer; display:flex;
+    align-items:center; gap:7px; color:var(--text-dim); padding:7px 10px;
+    background:var(--bg); border:1px solid var(--hairline); border-radius:var(--radius-sm);
+    line-height:1.5; transition:.15s; }
+  .collapsible-hint summary::-webkit-details-marker{ display:none; }
+  .collapsible-hint summary::before{ content:"▸"; color:var(--accent); transition:.15s; flex:none; }
+  .collapsible-hint[open] summary::before{ content:"▾"; }
+  .collapsible-hint summary:hover{ color:var(--text-mid); border-color:var(--hover-border); }
+  .collapsible-hint p{ margin:8px 3px 0; line-height:1.65; color:var(--text-dim); opacity:.9; }
+
+  /* ---------- 右侧面板（命令 / 日志） ---------- */
+  .panel{ background:var(--card); border:1px solid var(--hairline); border-radius:var(--radius);
+    padding:16px 20px; }
+  .panel-head{ display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+  .panel-head .t{ font-size:14px; color:var(--text); font-weight:600; letter-spacing:.01em; }
+  .panel-head button{ padding:3px 12px; font-size:11px; border-radius:var(--radius-sm);
+    background:transparent; border:1px solid var(--hairline); color:var(--text-dim); transition:.15s; }
+  .panel-head button:hover{ border-color:var(--accent); color:var(--text); }
+  pre.cmd{ margin:0; background:var(--panel); color:var(--text); font-family:var(--font-mono);
+    font-size:12.5px; padding:10px 12px; border-radius:6px; line-height:1.5;
+    white-space:pre-wrap; word-break:break-all; }
+  .log{ margin:0; background:var(--panel); padding:10px 12px; border-radius:6px;
+    font-family:var(--font-mono); font-size:12px; line-height:1.6; max-height:300px; overflow:auto; }
+  .log div{ white-space:pre-wrap; word-break:break-all; }
+  .log .info{ color:var(--text); }
+  .log .warn{ color:var(--warn); }
+  .log .error{ color:var(--error); }
+  .log .dim{ color:var(--text-dim); }
+
+  /* ---------- 底部操作栏 ---------- */
+  .footer{ flex:none; display:flex; align-items:center; gap:16px;
+    background:var(--bar); border-top:1px solid var(--hairline); padding:12px 16px; }
+  .footer .status{ display:flex; align-items:center; gap:8px; color:var(--text-dim); font-size:13px; }
+  .footer .status .dot{ width:10px; height:10px; border-radius:50%; background:var(--text-dim); flex:none; }
+  .footer .status .dot.on{ background:var(--accent); box-shadow:0 0 8px var(--accent); }
+  .footer .actions{ margin-left:auto; display:flex; gap:10px; }
+
+  /* ---------- 演示按钮 / Toast ---------- */
+  .demo-err{ position:fixed; left:16px; bottom:16px; z-index:50;
+    background:var(--card); border:1px dashed var(--error); color:var(--error);
+    font-size:12px; padding:6px 12px; border-radius:8px; cursor:pointer; }
+  .toast{ position:fixed; right:24px; bottom:24px; z-index:60;
+    background:var(--bg); background:color-mix(in srgb, var(--warn) 14%, var(--bg));
+    border:1px solid var(--warn); color:var(--warn);
+    padding:12px 16px; border-radius:var(--radius); font-size:13px;
+    opacity:0; transform:translateY(10px); transition:.25s; pointer-events:none; }
+  .toast.show{ opacity:1; transform:translateY(0); }
+
+  /* ---------- 窄屏降级（<1100px → 上下布局，右栏下移） ---------- */
+  @media (max-width:1100px){
+    .body{ flex-direction:column; }
+    .right{ flex:1 1 auto; width:100%; min-width:0; }
+    .left{ width:100%; }
+  }
+</style>
+</head>
+<body>
+<div class="window">
+
+  <!-- 自定义无边框标题栏 -->
+  <div class="titlebar">
+    <span class="brand-dot"></span>
+    <h1>scrcpy GUI</h1><span class="ver">v4.0</span>
+    <span class="spacer"></span>
+    <div class="win-dots">
+      <span class="wd" title="最小化"></span>
+      <span class="wd" title="最大化"></span>
+      <span class="wd hollow" title="关闭"></span>
+    </div>
+  </div>
+
+  <!-- 顶部红条错误横幅（默认隐藏） -->
+  <div class="error-banner" id="errBanner">
+    <span>⚠ <b id="errTitle">未找到设备</b> · <span id="errDetail">ADB 权限不足，请检查 USB 调试设置</span></span>
+    <span class="link" onclick="document.getElementById('errBanner').classList.remove('show')">查看日志</span>
+    <span class="x" onclick="document.getElementById('errBanner').classList.remove('show')">×</span>
+  </div>
+
+  <!-- 主体：左参数 / 右命令+日志 -->
+  <div class="body">
+
+    <!-- 左栏 -->
+    <div class="left">
+      <!-- 连接区：设备栏 + 基础层「连接」分组 整合 -->
+      <div class="device-bar">
+        <span class="device-label">连接</span>
+
+        <!-- 第一层（始终显示，视觉权重最高）：USB / 无线 分段切换（首要操作入口） -->
+        <div class="device-bar-row">
+          <div class="segmented" style="margin-bottom:8px">
+            <button class="seg active" id="segUsb" onclick="setConn('usb')">USB</button>
+            <button class="seg" id="segWifi" onclick="setConn('wifi')">无线</button>
+          </div>
+        </div>
+
+        <!-- 自动无线连接投屏：一键快捷操作（始终可见，置于分段控件正下方、设备行上方） -->
+        <div class="device-bar-row">
+          <button class="btn-auto-wifi" id="autoWifiBtn" onclick="autoWifiConnect()">自动无线连接投屏</button>
+        </div>
+
+        <!-- 第二层（USB 显示 / 无线隐藏）：设备选择行（辅助信息） -->
+        <div class="device-bar-row" id="deviceRow">
+          <label class="device-tag">设备</label>
+          <div class="chip">
+            <span class="dot-online"></span>
+            <select id="device" title="设备（只读下拉）">
+              <option value="pixel8">Pixel 8 · 在线 (abcdef123456)</option>
+              <option value="emulator">模拟器 (emulator-5554)</option>
+              <option value="">（未选择）</option>
+            </select>
+          </div>
+          <button onclick="appendLog('[adb] devices refreshed', 'dim')">刷新</button>
+          <span class="grow"></span>
+        </div>
+
+        <!-- 第三层（条件显示 · USB）：直连提示，不显示任何 IP/端口/连接 -->
+        <div class="device-bar-row" id="usbHint">
+          <span class="conn-opt">USB 直连：选中设备后直接点底部启动</span>
+        </div>
+
+        <!-- 第三层（条件显示 · 无线）：IP : 端口 + 连接 + 优化预设（不重复设备下拉） -->
+        <div class="device-bar-row" id="wifiFields" style="display:none">
+          <label class="device-tag">无线 IP</label>
+          <input type="text" class="ip" id="ip" placeholder="192.168.x.x">
+          <span class="port-sep">:</span>
+          <input type="number" class="ip port" id="port" value="5555">
+          <button id="btnConnect" disabled onclick="appendLog('[adb] tcpip: port ' + (document.getElementById(\'port\').value||5555), 'dim')">连接</button>
+          <label class="toggle conn-opt"><input type="checkbox" id="wifiOpt" onchange="onWifiOpt(this)"><span class="knob"></span>无线优化预设 (-b 2M -m 800)</label>
+        </div>
+      </div>
+
+      <!-- 预设栏（设备栏 → 预设 → 基础|专家） -->
+      <div class="preset-bar">
+        <span class="preset-label">预设</span>
+        <select id="preset" onchange="applyPreset(this)">
+          <option value="">-- 选择预设 --</option>
+          <option value="game">游戏低延迟</option>
+          <option value="record">录课高清</option>
+          <option value="wifi">无线优化</option>
+          <option value="custom">自定义默认</option>
+        </select>
+        <button class="btn-manage" onclick="appendLog('[preset] open manager', 'dim')">管理</button>
+      </div>
+
+      <!-- 基础 | 专家 分段 -->
+      <div class="segmented">
+        <button class="seg active" id="segBase" onclick="setLayer('base')">基础</button>
+        <button class="seg" id="segExpert" onclick="setLayer('expert')">专家</button>
+      </div>
+
+      <!-- 基础层 -->
+      <div id="layerBase">
+        <!-- 画质 -->
+        <div class="card">
+          <p class="card-title">画质</p>
+          <div class="row">
+            <div class="field"><span>编解码器</span>
+              <select id="vcodec" onchange="buildCmd()">
+                <option value="">默认 (h264)</option>
+                <option value="h265">H.265</option>
+                <option value="av1">AV1</option>
+              </select>
+            </div>
+            <div class="field"><span>最大尺寸 (-m)</span>
+              <select id="maxSize" onchange="onMaxSizeChange()">
+                <option value="">不限制</option>
+                <option value="1280x720">720p (1280×720)</option>
+                <option value="1920x1080" selected>1080p (1920×1080)</option>
+                <option value="2560x1440">1440p (2560×1440)</option>
+                <option value="3840x2160">4K (3840×2160)</option>
+                <option value="__custom__maxSize">自定义…</option>
+              </select>
+              <input type="text" id="maxSizeCustom" placeholder="如 1024" oninput="buildCmd()" style="width:90px; display:none">
+            </div>
+            <div class="field"><span>码率 Mbps (-b)</span>
+              <select id="bitrate" onchange="buildCmd()">
+                <option value="8M" selected>默认 (8M)</option>
+                <option value="4M">低延迟 (4M)</option>
+                <option value="12M">高清 (12M)</option>
+                <option value="20M">超高清 (20M)</option>
+                <option value="50M">极限 (50M)</option>
+              </select>
+            </div>
+            <div class="field"><span>帧率上限</span>
+              <select id="maxFps" onchange="buildCmd()">
+                <option value="">不限制</option>
+                <option value="30">30 fps</option>
+                <option value="60" selected>60 fps</option>
+                <option value="90">90 fps</option>
+                <option value="120">120 fps</option>
+              </select>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field"><span>裁剪 W:H:X:Y</span>
+              <select id="crop" onchange="onCropChange()">
+                <option value="">不裁剪（全屏）</option>
+                <option value="16:9">16:9</option>
+                <option value="4:3">4:3</option>
+                <option value="1:1">1:1</option>
+                <option value="9:16">9:16（竖屏）</option>
+                <option value="1080:1920">1080:1920</option>
+                <option value="1224:1440:0:0">1224:1440:0:0</option>
+                <option value="__custom__">自定义…</option>
+              </select>
+              <input type="text" id="cropCustom" placeholder="W:H:X:Y" oninput="buildCmd()" style="width:160px; display:none">
+            </div>
+            <div class="field"><span>捕获方向</span>
+              <select id="capOri" onchange="buildCmd()">
+                <option value="">不锁定</option>
+                <option value="portrait">竖 (@0)</option>
+                <option value="landscape">横 (@90)</option>
+                <option value="reverse">反向 (@180)</option>
+              </select>
+            </div>
+          </div>
+          <div class="opt-line">
+            <label class="toggle"><input type="checkbox" id="noVideo" onchange="buildCmd()"><span class="knob"></span>关闭视频（仅音频）</label>
+          </div>
+          <p class="hint">降低分辨率可显著提升性能（如 -m 1024）。H.265 画质更好，H.264 延迟更低。裁剪 / 方向 / 无视频已归基础层。</p>
+        </div>
+
+        <!-- 录制 -->
+        <div class="card">
+          <p class="card-title">录制</p>
+          <div class="opt-line">
+            <label class="toggle"><input type="checkbox" id="record" onchange="buildCmd()"><span class="knob"></span>启用录制</label>
+          </div>
+          <div class="row" style="margin-top:4px">
+            <div class="field"><span>输出文件</span>
+              <select id="recPath" onchange="buildCmd()">
+                <option value="record.mp4">record.mp4 ▾</option>
+                <option value="clip.mp4">clip.mp4</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 专家层（默认隐藏） -->
+      <div id="layerExpert" style="display:none">
+        <!-- 音频精细 -->
+        <div class="card">
+          <p class="card-title">音频精细（需 Android 11+）</p>
+          <p class="group-desc">控制声音编解码与传输：可关闭设备声音、指定音频编解码器、限制码率或设缓冲以降低延迟/卡顿。</p>
+          <div class="opt-line"><label class="toggle"><input type="checkbox" checked><span class="knob"></span>转发音频</label></div>
+          <div class="opt-line"><label class="toggle"><input type="checkbox"><span class="knob"></span>不播放音频（--no-audio-playback）</label></div>
+          <div class="row">
+            <div class="field"><span>音频编解码器</span>
+              <select><option value="">默认 (opus)</option><option value="aac">AAC</option><option value="flac">FLAC</option></select>
+            </div>
+            <div class="field"><span>音频码率 kbps</span><input type="number" placeholder="128" style="width:110px"></div>
+            <div class="field"><span>缓冲 ms</span><input type="number" placeholder="200" style="width:90px"></div>
+          </div>
+        </div>
+
+        <!-- 控制精细 -->
+        <div class="card">
+          <p class="card-title">控制精细</p>
+          <p class="group-desc">精细调校输入与外设：键鼠/触控映射、手柄、OTG 直连、常亮与熄屏策略。</p>
+          <div class="opt-line"><label class="toggle"><input type="checkbox" checked><span class="knob"></span>启用控制</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>OTG 模式（无需投屏）</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>游戏手柄</label></div>
+          <div class="row">
+            <div class="field"><span>键盘模拟</span>
+              <select><option value="">SDK（默认）</option><option value="uhid">UHID（物理键盘）</option></select>
+            </div>
+            <div class="field"><span>鼠标模拟</span>
+              <select><option value="">SDK（默认）</option><option value="uhid">UHID（物理鼠标）</option></select>
+            </div>
+          </div>
+          <div class="opt-line"><label class="toggle"><input type="checkbox"><span class="knob"></span>显示触摸点</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>关闭设备屏幕</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>保持唤醒</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>关闭时关机</label></div>
+        </div>
+
+        <!-- 窗口定位与渲染 -->
+        <div class="card">
+          <p class="card-title">窗口定位与渲染</p>
+          <p class="group-desc">设定镜像窗口的形态与位置：全屏/置顶/无边框、自定义标题、渲染适配算法、固定坐标与尺寸。</p>
+          <div class="opt-line"><label class="toggle"><input type="checkbox"><span class="knob"></span>启动即全屏 (-f)</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>置顶</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>无边框</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>无窗口（仅录制/音频）</label>
+            <label class="toggle"><input type="checkbox"><span class="knob"></span>禁用屏保</label></div>
+          <div class="row">
+            <div class="field"><span>窗口标题</span><input type="text" placeholder="My device" style="width:150px"></div>
+            <div class="field"><span>渲染适配</span>
+              <select><option value="">letterbox</option><option value="stretched">stretched</option><option value="unscaled">unscaled</option></select>
+            </div>
+          </div>
+          <div class="row">
+            <div class="field"><span>X</span><input type="number" placeholder="100" style="width:70px"></div>
+            <div class="field"><span>Y</span><input type="number" placeholder="100" style="width:70px"></div>
+            <div class="field"><span>宽</span><input type="number" placeholder="800" style="width:70px"></div>
+            <div class="field"><span>高</span><input type="number" placeholder="600" style="width:70px"></div>
+          </div>
+        </div>
+
+        <!-- 副屏 / 屏保 -->
+        <div class="card">
+          <p class="card-title">副屏 / 其他</p>
+          <p class="group-desc">指定要镜像的物理副屏编号（display-id），多屏设备时用于选择非主屏。</p>
+          <div class="row">
+            <div class="field"><span>指定显示 ID (--display-id)</span><input type="number" placeholder="0" style="width:90px"></div>
+          </div>
+          <p class="hint">多屏设备可选副屏（副屏控制需 Android 10+）；屏保禁用已并入上方窗口组。</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右栏：命令预览 + 实时日志（常驻侧栏） -->
+    <div class="right">
+      <div class="panel">
+        <div class="panel-head">
+          <span class="t">命令预览（实时拼装）</span>
+          <button onclick="copyCmd()">复制</button>
+        </div>
+        <pre class="cmd" id="cmd">scrcpy -m 1024 -b 8M --max-fps=60</pre>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="t">实时日志（scrcpy 控制台）</span>
+          <button onclick="clearLog()">清空</button>
+        </div>
+        <div class="log" id="log">
+          <div class="info">[scrcpy] INFO: launching...</div>
+          <div class="dim">[adb] tcpip: port 5555</div>
+          <div class="dim">[adb] connect 192.168.1.10:5555</div>
+          <div class="info">[scrcpy] INFO: device connected</div>
+          <div class="warn">[scrcpy] WARN: high latency on wireless link</div>
+          <div class="info">[scrcpy] INFO: fps 60 · 8.0 Mbps</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 底部操作栏 -->
+  <div class="footer">
+    <div class="status">
+      <span class="dot" id="statusDot"></span>
+      <span id="statusText">就绪</span>
+    </div>
+    <div class="actions">
+      <button class="btn-launch" id="btnLaunch" onclick="launch()">启动 ▶</button>
+      <button class="btn-stop" id="btnStop" disabled onclick="stop()">停止 ■</button>
+    </div>
+  </div>
+</div>
+
+<!-- 演示控制 -->
+<button class="demo-err" onclick="simError()">模拟错误</button>
+<div class="toast" id="toast"></div>
+
+<script>
+  // ---- 基础 / 专家 分层切换 ----
+  function setLayer(layer){
+    document.getElementById('segBase').classList.toggle('active', layer==='base');
+    document.getElementById('segExpert').classList.toggle('active', layer==='expert');
+    document.getElementById('layerBase').style.display   = layer==='base' ? 'block' : 'none';
+    document.getElementById('layerExpert').style.display = layer==='expert' ? 'block' : 'none';
+  }
+  // ---- 连接模式（USB / 无线）分段 ----
+  function setConn(mode){
+    document.getElementById('segUsb').classList.toggle('active', mode==='usb');
+    document.getElementById('segWifi').classList.toggle('active', mode==='wifi');
+    // 有线 / 无线 条件显示：二者不混放
+    document.getElementById('usbHint').style.display    = mode==='usb'  ? 'flex' : 'none';
+    document.getElementById('wifiFields').style.display = mode==='wifi' ? 'flex' : 'none';
+    // 设备选择行：仅 USB 模式显示（无线连接不需要选 USB 设备）
+    document.getElementById('deviceRow').style.display  = mode==='usb'  ? 'flex' : 'none';
+    if(mode==='wifi') updConnBtn();   // 切换回无线时按 IP 是否为空刷新连接按钮
+  }
+  // ---- 自动无线连接投屏（一键快捷，原型模拟，不调用真实 adb） ----
+  function autoWifiConnect(){
+    const sel = document.getElementById('device');
+    const serial = (sel && sel.value && sel.value.trim()) ? sel.value.trim() : 'xxxxxxxxxxxx';
+    const steps = [
+      '自动无线连接投屏…',
+      '[1/4] adb -s ' + serial + ' tcpip 5555',
+      '[2/4] 等待设备以 IP:5555 重连…',
+      '[3/4] 获取 WiFi IP: 192.168.1.20',
+      '[4/4] adb connect 192.168.1.20:5555 → 成功，正在启动无线投屏…'
+    ];
+    steps.forEach(function(s, i){ setTimeout(function(){ appendLog(s, 'info'); }, i * 400); });
+  }
+  // ---- wifiOpt 覆盖 Toast ----
+  function onWifiOpt(el){
+    buildCmd();
+    if(el.checked) showToast('无线优化已覆盖手动码率/分辨率');
+  }
+  // ---- 裁剪下拉变化：切换自定义文本框 ----
+  function onCropChange(){
+    const cropCustom=document.getElementById('cropCustom');
+    if(val('crop')==='__custom__') cropCustom.style.display='';
+    else { cropCustom.style.display='none'; cropCustom.value=''; }
+    buildCmd();
+  }
+  // ---- 最大尺寸下拉变化：切换自定义文本框 ----
+  function onMaxSizeChange(){
+    const maxSizeCustom=document.getElementById('maxSizeCustom');
+    if(val('maxSize')==='__custom__maxSize') maxSizeCustom.style.display='';
+    else { maxSizeCustom.style.display='none'; maxSizeCustom.value=''; }
+    buildCmd();
+  }
+  // ---- 预设联动（原型示意） ----
+  function applyPreset(sel){
+    const v = sel.value;
+    if(!v) return;
+    const name = sel.options[sel.selectedIndex].textContent;
+    appendLog('[preset] apply: ' + name, 'dim');
+    showToast('已应用预设：' + name);
+  }
+  // ---- 命令预览实时拼装（原型示意） ----
+  function val(id){ const e=document.getElementById(id); return e? e.value.trim() : ''; }
+  function chk(id){ const e=document.getElementById(id); return e && e.checked; }
+  function buildCmd(){
+    const a=['scrcpy'];
+    const vc=val('vcodec');
+    let ms = (val('maxSize')==='__custom__maxSize') ? val('maxSizeCustom') : val('maxSize');
+    const br=val('bitrate'), fps=val('maxFps'), ori=val('capOri');
+    let crop = (val('crop')==='__custom__') ? val('cropCustom') : val('crop');
+    if(vc) a.push('--video-codec='+vc);
+    if(chk('wifiOpt')){ a.push('-b 2M','-m 800'); }
+    else { if(ms) a.push('-m '+ms); if(br) a.push('-b '+br); }
+    if(fps) a.push('--max-fps='+fps);
+    if(crop) a.push('--crop='+crop);
+    if(ori){ const m={'portrait':'@0','landscape':'@90','reverse':'@180'}; a.push('--capture-orientation='+m[ori]); }
+    if(chk('noVideo')) a.push('--no-video');
+    if(chk('record')) a.push('--record='+val('recPath'), '--record-format=mp4');
+    document.getElementById('cmd').textContent = a.join(' ');
+  }
+  // ---- 启动 / 停止（runStateChanged 示意） ----
+  function launch(){
+    document.getElementById('statusDot').classList.add('on');
+    document.getElementById('statusText').textContent = '运行中 · 60 fps · 8.0 Mbps';
+    document.getElementById('btnLaunch').disabled = true;
+    document.getElementById('btnStop').disabled = false;
+    appendLog('[scrcpy] INFO: launching...', 'info');
+    appendLog('[scrcpy] INFO: fps 60 · 8.0 Mbps', 'info');
+  }
+  function stop(){
+    document.getElementById('statusDot').classList.remove('on');
+    document.getElementById('statusText').textContent = '就绪';
+    document.getElementById('btnLaunch').disabled = false;
+    document.getElementById('btnStop').disabled = true;
+    appendLog('[scrcpy] INFO: stopped', 'dim');
+  }
+  // ---- 顶部红条（errorOccurred 示意，≥3s 可见） ----
+  function simError(){
+    const b=document.getElementById('errBanner');
+    b.classList.add('show');
+    clearTimeout(b._t); b._t=setTimeout(()=>b.classList.remove('show'),3500);
+  }
+  // ---- Toast ----
+  function showToast(msg){
+    const t=document.getElementById('toast');
+    t.textContent=msg; t.classList.add('show');
+    clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove('show'),2500);
+  }
+  // ---- 复制命令 ----
+  function copyCmd(){
+    const txt=document.getElementById('cmd').textContent;
+    if(navigator.clipboard) navigator.clipboard.writeText(txt).catch(()=>{});
+  }
+  // ---- 日志 ----
+  function appendLog(text, level){
+    const log=document.getElementById('log');
+    const d=document.createElement('div');
+    d.className = level || 'info';
+    d.textContent = text;
+    log.appendChild(d);
+    log.scrollTop = log.scrollHeight;
+  }
+  function clearLog(){ document.getElementById('log').innerHTML=''; }
+  // ---- 未填 IP 时禁用连接按钮（P1-4） ----
+  function updConnBtn(){
+    const ip=document.getElementById('ip').value.trim();
+    document.getElementById('btnConnect').disabled = !ip;
+  }
+  document.getElementById('ip').addEventListener('input', updConnBtn);
+  // 初始化
+  buildCmd();
+  setConn('usb');   // 默认 USB 模式：隐藏无线字段，显示直连提示
+</script>
+</body>
+</html>

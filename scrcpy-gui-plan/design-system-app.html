@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>scrcpy-gui 设计系统 · 组件库规范</title>
+<!--
+  本应用依据项目 ui/theme.py 的真实设计 token 还原：
+  Dark Pure Minimal —— 柔和深色底 / 降饱和翠绿强调 / 1px 发丝线。
+  组件库规范含 Button / Form / Table / Dialog 四类，并以「预设管理弹窗」作为落地范例。
+-->
+<style>
+:root{
+  /* ---- 颜色 token（取自 ui/theme.py）---- */
+  --bg:#0f0f12;
+  --card:#16161a;
+  --panel:#0a0a0d;
+  --bar:#0e0e11;
+  --text:#e8e8ed;
+  --text-mid:#d4d4db;
+  --text-dim:#9ca3af;
+  --border:#252529;
+  --hairline:#252529;
+  --accent:#34d399;
+  --accent-hover:#4ade80;
+  --warn:#F59E0B;
+  --stop-hover:#ef4444;
+  --error:#f87171;
+
+  /* ---- 圆角 token ---- */
+  --r-ctrl:8px;
+  --r-card:10px;
+  --r-sm:6px;
+  --r-check:4px;
+
+  /* ---- 间距 scale（4 / 8 基准）---- */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px;
+  --sp-5:20px; --sp-6:24px; --sp-8:32px;
+
+  --font-ui:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --font-mono:Consolas,Menlo,monospace;
+}
+
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{
+  background:var(--bg);color:var(--text);
+  font-family:var(--font-ui);font-size:13px;line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+::selection{background:var(--accent);color:#052e16}
+
+/* ---------- 顶部标题栏（对齐 COLOR_BAR）---------- */
+.titlebar{
+  position:sticky;top:0;z-index:40;
+  height:44px;display:flex;align-items:center;gap:var(--sp-3);
+  padding:0 var(--sp-4);
+  background:var(--bar);border-bottom:1px solid var(--hairline);
+}
+.titlebar .dot{width:10px;height:10px;border-radius:50%}
+.titlebar .dot.r{background:#ef4444}
+.titlebar .dot.y{background:#F59E0B}
+.titlebar .dot.g{background:#34d399}
+.titlebar .title{font-weight:600;color:var(--text);letter-spacing:.02em}
+.titlebar .sub{color:var(--text-dim);font-size:12px}
+.titlebar .spacer{flex:1}
+.title_btn{
+  background:transparent;border:none;border-radius:var(--r-sm);
+  padding:4px 12px;color:var(--text-dim);font-size:14px;cursor:pointer;
+}
+.title_btn:hover{background:var(--border);color:var(--text)}
+
+/* ---------- 布局 ---------- */
+.layout{display:flex;min-height:calc(100vh - 44px)}
+.sidebar{
+  width:200px;flex:none;position:sticky;top:44px;align-self:flex-start;
+  height:calc(100vh - 44px);overflow:auto;
+  padding:var(--sp-5) var(--sp-3);
+  border-right:1px solid var(--hairline);background:var(--bg);
+}
+.sidebar .nav-title{color:var(--text-dim);font-size:11px;letter-spacing:.08em;
+  text-transform:uppercase;padding:0 var(--sp-3);margin-bottom:var(--sp-2)}
+.sidebar a{
+  display:block;padding:8px var(--sp-3);border-radius:var(--r-sm);
+  color:var(--text-mid);text-decoration:none;font-size:13px;margin-bottom:2px;
+}
+.sidebar a:hover{background:var(--card);color:var(--text)}
+.sidebar a.active{background:var(--card);color:var(--accent);font-weight:600}
+.main{flex:1;padding:var(--sp-8) var(--sp-8) 80px;max-width:1080px}
+
+/* ---------- Section ---------- */
+.section{margin-bottom:var(--sp-8);scroll-margin-top:60px}
+.section h2{font-size:20px;font-weight:600;color:var(--text);margin-bottom:var(--sp-1)}
+.section .lead{color:var(--text-dim);margin-bottom:var(--sp-5);max-width:720px}
+.block{background:var(--card);border:1px solid var(--hairline);
+  border-radius:var(--r-card);padding:var(--sp-5);margin-bottom:var(--sp-4)}
+.block .block-h{font-size:13px;font-weight:600;color:var(--text-dim);
+  letter-spacing:.04em;margin-bottom:var(--sp-4)}
+.row{display:flex;flex-wrap:wrap;gap:var(--sp-3);align-items:center}
+.row.tight{gap:var(--sp-2)}
+
+/* ---------- 颜色 token 展示 ---------- */
+.swatches{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:var(--sp-3)}
+.swatch{border:1px solid var(--hairline);border-radius:var(--r-ctrl);overflow:hidden;background:var(--card)}
+.swatch .chip{height:56px}
+.swatch .meta{padding:var(--sp-2) var(--sp-3)}
+.swatch .meta .name{color:var(--text);font-size:12px;font-weight:600}
+.swatch .meta .val{color:var(--text-dim);font-size:11px;font-family:var(--font-mono)}
+.type-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:var(--sp-4)}
+.type-card{border:1px solid var(--hairline);border-radius:var(--r-ctrl);padding:var(--sp-4);background:var(--panel)}
+.type-card .label{color:var(--text-dim);font-size:11px;margin-bottom:var(--sp-2)}
+.type-card.ui{font-family:var(--font-ui);font-size:13px;color:var(--text)}
+.type-card.mono{font-family:var(--font-mono);font-size:13px;color:var(--text)}
+.radius-row{display:flex;gap:var(--sp-5);flex-wrap:wrap}
+.radius-demo{display:flex;flex-direction:column;align-items:center;gap:var(--sp-2)}
+.radius-demo .box{width:72px;height:72px;background:var(--card);border:1px solid var(--border)}
+.radius-demo .cap{color:var(--text-dim);font-size:11px}
+
+/* ---------- Button ---------- */
+.btn{
+  font-family:var(--font-ui);font-size:13px;cursor:pointer;
+  border-radius:var(--r-ctrl);display:inline-flex;align-items:center;
+  justify-content:center;gap:var(--sp-2);
+  transition:background .15s ease,border-color .15s ease,color .15s ease;
+  border:1px solid transparent;line-height:1;
+}
+.btn:disabled{cursor:not-allowed}
+/* sizes */
+.btn-sm{height:28px;padding:0 12px;font-size:12px}
+.btn-md{height:34px;padding:0 14px}
+.btn-lg{height:40px;padding:0 18px;font-size:14px}
+/* primary */
+.btn-primary{background:var(--accent);color:#052e16;font-weight:600;border:none}
+.btn-primary:hover{background:var(--accent-hover)}
+.btn-primary:disabled{background:#1a2e22;color:#1a3a28}
+/* secondary */
+.btn-secondary{background:var(--card);border:1px solid var(--border);color:var(--text)}
+.btn-secondary:hover{background:#222228;border-color:#3d3d45}
+.btn-secondary:disabled{color:#52525b}
+/* danger */
+.btn-danger{background:transparent;border:1px solid var(--stop-hover);color:var(--text)}
+.btn-danger:hover{border-color:var(--error);color:var(--error)}
+/* ghost */
+.btn-ghost{background:transparent;color:var(--text-dim)}
+.btn-ghost:hover{color:var(--text-mid)}
+/* loading */
+.btn .spin{width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;
+  border-radius:50%;animation:spin .6s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ---------- Form ---------- */
+.field{display:flex;flex-direction:column;gap:var(--sp-2);margin-bottom:var(--sp-4)}
+.field:last-child{margin-bottom:0}
+.field label{color:var(--text-dim);font-size:12px}
+.input,.select{
+  background:var(--card);border:1px solid var(--border);
+  border-radius:var(--r-ctrl);padding:7px 10px;color:var(--text);
+  font-family:var(--font-ui);font-size:13px;width:100%;
+}
+.input::placeholder{color:#52525b}
+.input:focus,.select:focus{outline:none;border:1px solid var(--accent)}
+.select{appearance:none;-webkit-appearance:none;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4l4 4 4-4' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat:no-repeat;background-position:right 10px center;padding-right:28px}
+.checkbox{display:flex;align-items:center;gap:var(--sp-2);color:var(--text-mid);cursor:pointer}
+.checkbox input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+/* switch */
+.switch{position:relative;display:inline-flex;align-items:center;cursor:pointer;gap:var(--sp-2);color:var(--text-mid)}
+.switch input{position:absolute;opacity:0;width:0;height:0}
+.switch .track{width:38px;height:22px;border-radius:11px;background:var(--border);
+  border:1px solid var(--hairline);transition:background .15s ease;position:relative;flex:none}
+.switch .track::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;
+  border-radius:50%;background:var(--text-dim);transition:transform .15s ease,background .15s ease}
+.switch input:checked + .track{background:var(--accent);border-color:var(--accent)}
+.switch input:checked + .track::after{transform:translateX(16px);background:#052e16}
+
+/* ---------- Table ---------- */
+.table-wrap{border:1px solid var(--hairline);border-radius:var(--r-card);overflow:hidden}
+table{width:100%;border-collapse:collapse;font-size:13px}
+thead th{
+  background:var(--panel);color:var(--text-dim);text-align:left;
+  font-weight:600;font-size:12px;padding:10px var(--sp-4);
+  border-bottom:1px solid var(--hairline);letter-spacing:.02em;
+}
+tbody td{padding:11px var(--sp-4);color:var(--text-mid);border-bottom:1px solid var(--hairline)}
+tbody tr:last-child td{border-bottom:none}
+tbody tr{background:var(--card);transition:background .12s ease;cursor:pointer}
+tbody tr:hover{background:#1a1a1f}
+tbody tr.selected{box-shadow:inset 3px 0 0 var(--accent)}
+tbody tr.selected td:first-child{color:var(--text)}
+tbody tr.selected td:first-child::before{content:"●";color:var(--accent);margin-right:8px;font-size:10px;vertical-align:middle}
+.tag{display:inline-block;font-family:var(--font-mono);font-size:11px;color:var(--accent);
+  background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.25);
+  border-radius:var(--r-sm);padding:1px 6px}
+
+/* ---------- 预设模板卡片 ---------- */
+.preset-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:var(--sp-4)}
+.preset-card{border:1px solid var(--hairline);border-radius:var(--r-card);
+  background:var(--card);padding:var(--sp-4);display:flex;flex-direction:column;gap:var(--sp-3)}
+.preset-card .pc-h{font-weight:600;color:var(--text);display:flex;align-items:center;gap:var(--sp-2)}
+.preset-card .pc-h .ic{width:8px;height:8px;border-radius:2px;background:var(--accent)}
+.preset-card .pc-sum{color:var(--text-dim);font-size:12px;font-family:var(--font-mono);
+  background:var(--panel);border:1px solid var(--hairline);border-radius:var(--r-sm);padding:6px 8px}
+.preset-card .pc-actions{margin-top:auto;display:flex;gap:var(--sp-2)}
+
+/* ---------- Dialog ---------- */
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.5);
+  display:none;align-items:center;justify-content:center;z-index:100;padding:var(--sp-4)}
+.overlay.open{display:flex}
+.dialog{width:520px;max-width:100%;max-height:86vh;overflow:auto;
+  background:var(--card);border:1px solid var(--hairline);
+  border-radius:var(--r-card);box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.dialog .d-head{display:flex;align-items:center;padding:var(--sp-4) var(--sp-5);
+  border-bottom:1px solid var(--hairline)}
+.dialog .d-head .d-title{font-weight:600;font-size:15px;color:var(--text)}
+.dialog .d-head .d-sub{color:var(--text-dim);font-size:12px;margin-left:var(--sp-2)}
+.dialog .d-head .close{margin-left:auto;background:transparent;border:none;color:var(--text-dim);
+  font-size:18px;cursor:pointer;border-radius:var(--r-sm);width:28px;height:28px}
+.dialog .d-head .close:hover{background:var(--border);color:var(--text)}
+.dialog .d-body{padding:var(--sp-5)}
+.dialog .d-foot{display:flex;justify-content:flex-end;gap:var(--sp-3);
+  padding:var(--sp-4) var(--sp-5);border-top:1px solid var(--hairline)}
+.group{border:1px solid var(--hairline);border-radius:var(--r-card);
+  padding:var(--sp-4);margin-bottom:var(--sp-4);background:var(--bg)}
+.group:last-child{margin-bottom:0}
+.group .g-head{display:flex;align-items:center;margin-bottom:var(--sp-3)}
+.group .g-title{font-weight:600;color:var(--text)}
+.group .pill{margin-left:var(--sp-2);font-size:11px;font-family:var(--font-mono);
+  color:var(--accent);background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.25);
+  border-radius:10px;padding:1px 8px}
+.group .g-toggle{margin-left:auto;color:var(--text-dim);font-size:12px;cursor:pointer;user-select:none}
+.group .g-toggle:hover{color:var(--text-mid)}
+.group .g-body{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-3)}
+.group.collapsed .g-body{display:none}
+.adv-note{color:var(--text-dim);font-size:12px;margin-bottom:var(--sp-3)}
+
+/* ---------- Toast ---------- */
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(20px);
+  background:var(--card);border:1px solid var(--accent);border-radius:var(--r-ctrl);
+  padding:10px var(--sp-4);display:flex;align-items:center;gap:var(--sp-3);
+  color:var(--text);opacity:0;pointer-events:none;transition:opacity .2s,transform .2s;z-index:120;
+  box-shadow:0 12px 30px rgba(0,0,0,.4)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
+.toast .t-ic{color:var(--accent)}
+.toast .t-undo{color:var(--accent);cursor:pointer;font-weight:600;background:transparent;border:none;font-size:13px}
+.toast .t-undo:hover{text-decoration:underline}
+
+.code{font-family:var(--font-mono);font-size:12px;color:var(--text-dim);
+  background:var(--panel);border:1px solid var(--hairline);border-radius:var(--r-sm);
+  padding:6px 10px;display:inline-block}
+</style>
+</head>
+<body>
+
+<!-- 顶部标题栏 -->
+<div class="titlebar">
+  <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+  <span class="title">scrcpy-gui 设计系统</span>
+  <span class="sub">/ 组件库规范 · Dark Pure Minimal</span>
+  <span class="spacer"></span>
+  <button class="title_btn" onclick="openDialog()">预设管理</button>
+  <button class="title_btn">⤢</button>
+  <button class="title_btn" style="color:var(--error)">✕</button>
+</div>
+
+<div class="layout">
+  <!-- 侧边导航 -->
+  <nav class="sidebar">
+    <div class="nav-title">规范目录</div>
+    <a href="#tokens" class="active">设计 Token</a>
+    <a href="#button">Button 按钮</a>
+    <a href="#form">Form 表单</a>
+    <a href="#table">Table 表格</a>
+    <a href="#dialog">Dialog 弹窗</a>
+    <a href="#preset">预设管理（范例）</a>
+  </nav>
+
+  <main class="main">
+    <!-- Token -->
+    <section class="section" id="tokens">
+      <h2>设计 Token</h2>
+      <p class="lead">所有颜色、圆角、间距集中定义，避免散落硬编码。以下数值与 <span class="code">ui/theme.py</span> 一一对应。</p>
+
+      <div class="block">
+        <div class="block-h">颜色 Color</div>
+        <div class="swatches" id="swatches"></div>
+      </div>
+
+      <div class="block">
+        <div class="block-h">字体 Typography</div>
+        <div class="type-grid">
+          <div class="type-card ui"><div class="label">UI 字体 · 13px</div>Microsoft YaHei UI — 连接 · 视频 · 音频</div>
+          <div class="type-card mono"><div class="label">MONO 字体 · 12px</div>scrcpy --video-codec h265 -b 8M</div>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="block-h">圆角 Radius</div>
+        <div class="radius-row">
+          <div class="radius-demo"><div class="box" style="border-radius:8px"></div><div class="cap">控件 8px</div></div>
+          <div class="radius-demo"><div class="box" style="border-radius:10px"></div><div class="cap">卡片 10px</div></div>
+          <div class="radius-demo"><div class="box" style="border-radius:6px"></div><div class="cap">标题按钮 6px</div></div>
+          <div class="radius-demo"><div class="box" style="border-radius:4px"></div><div class="cap">复选框 4px</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Button -->
+    <section class="section" id="button">
+      <h2>Button 按钮</h2>
+      <p class="lead">每屏只有一个 Primary。主操作实心翠绿（字 #052e16），次级描边灰，危险操作描边红，轻量操作用 Ghost。</p>
+
+      <div class="block">
+        <div class="block-h">变体 Variant</div>
+        <div class="row">
+          <button class="btn btn-primary btn-md">保存预设</button>
+          <button class="btn btn-secondary btn-md">取消</button>
+          <button class="btn btn-danger btn-md">删除</button>
+          <button class="btn btn-ghost btn-md">更多</button>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="block-h">尺寸 Size（SM 28 / MD 34 / LG 40）</div>
+        <div class="row" style="align-items:flex-end">
+          <button class="btn btn-primary btn-sm">SM</button>
+          <button class="btn btn-primary btn-md">MD</button>
+          <button class="btn btn-primary btn-lg">LG</button>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="block-h">状态 State（default / hover / pressed / disabled / loading）</div>
+        <div class="row">
+          <button class="btn btn-primary btn-md">Default</button>
+          <button class="btn btn-primary btn-md" disabled>Disabled</button>
+          <button class="btn btn-primary btn-md" id="loadingBtn" onclick="demoLoading(this)">点击 Loading</button>
+          <button class="btn btn-secondary btn-md">Secondary</button>
+          <button class="btn btn-secondary btn-md" disabled>Disabled</button>
+          <button class="btn btn-danger btn-md">Danger</button>
+          <button class="btn btn-danger btn-md" disabled>Disabled</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Form -->
+    <section class="section" id="form">
+      <h2>Form 表单</h2>
+      <p class="lead">输入聚焦边框转翠绿；下拉右侧 ▾；复选框勾选填翠绿；开关为 toggle 观感。</p>
+
+      <div class="block">
+        <div class="block-h">输入类 Input / Select</div>
+        <div class="field">
+          <label>预设名称</label>
+          <input class="input" placeholder="例如：游戏低延迟" />
+        </div>
+        <div class="field">
+          <label>画质档位</label>
+          <select class="select">
+            <option>无线优化（自动降码率）</option>
+            <option>手动</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="block-h">选择控件 Checkbox / Switch</div>
+        <div class="row tight" style="margin-bottom:var(--sp-4)">
+          <label class="checkbox"><input type="checkbox" checked /> 视频 h265</label>
+          <label class="checkbox"><input type="checkbox" /> 录制 mp4</label>
+          <label class="checkbox"><input type="checkbox" checked /> 断开后恢复供电</label>
+        </div>
+        <div class="row tight">
+          <label class="switch"><input type="checkbox" checked /><span class="track"></span> 显示投屏窗口</label>
+          <label class="switch"><input type="checkbox" /><span class="track"></span> 保持唤醒</label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Table -->
+    <section class="section" id="table">
+      <h2>Table 表格</h2>
+      <p class="lead">表头低饱和底，发丝线分隔；行 hover 高亮，选中行左侧绿点。用于预设列表时可直接展示参数摘要。</p>
+
+      <div class="block" style="padding:0;overflow:hidden">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>预设名称</th><th>参数摘要</th><th>适用场景</th></tr>
+            </thead>
+            <tbody id="presetRows">
+              <tr class="selected"><td>游戏低延迟</td><td><span class="tag">h265·8M·60fps</span></td><td>串流游玩</td></tr>
+              <tr><td>高清录制</td><td><span class="tag">h264·12M·录 mp4</span></td><td>教学录像</td></tr>
+              <tr><td>办公省电</td><td><span class="tag">关屏·断连恢复</span></td><td>长时投屏</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <p class="lead">点击任意行可选中（绿点指示）；悬停行末「删除」可触发带撤销的删除。</p>
+    </section>
+
+    <!-- Dialog -->
+    <section class="section" id="dialog">
+      <h2>Dialog 弹窗</h2>
+      <p class="lead">头部标题+关闭 → 主体 → 底部右对齐（取消 / 保存，主操作永远在最右）。遮罩 rgba(0,0,0,.5)，圆角 10px。下方为优化后的「预设管理」弹窗范例。</p>
+
+      <div class="row">
+        <button class="btn btn-primary btn-md" onclick="openDialog()">打开预设管理</button>
+        <button class="btn btn-secondary btn-md" onclick="openViewDialog()">查看分层表单</button>
+      </div>
+    </section>
+
+    <!-- 预设管理范例 -->
+    <section class="section" id="preset">
+      <h2>预设管理（落地范例）</h2>
+      <p class="lead">把产品优化建议落到组件：① 常用 / 高级分层（渐进式披露）；② 分组带数量胶囊；③ 参数摘要一目了然。对应「预设」产品逻辑优化建议 #3、#4。</p>
+
+      <div class="preset-grid">
+        <div class="preset-card">
+          <div class="pc-h"><span class="ic"></span>游戏低延迟</div>
+          <div class="pc-sum">h265 · 8M · 60fps</div>
+          <div class="pc-actions"><button class="btn btn-secondary btn-sm" onclick="openDialog()">编辑</button><button class="btn btn-primary btn-sm">应用</button></div>
+        </div>
+        <div class="preset-card">
+          <div class="pc-h"><span class="ic"></span>高清录制</div>
+          <div class="pc-sum">h264 · 12M · 录制 mp4</div>
+          <div class="pc-actions"><button class="btn btn-secondary btn-sm" onclick="openDialog()">编辑</button><button class="btn btn-primary btn-sm">应用</button></div>
+        </div>
+        <div class="preset-card">
+          <div class="pc-h"><span class="ic"></span>办公省电</div>
+          <div class="pc-sum">关屏 · 断连恢复供电</div>
+          <div class="pc-actions"><button class="btn btn-secondary btn-sm" onclick="openDialog()">编辑</button><button class="btn btn-primary btn-sm">应用</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- 预设管理弹窗 -->
+<div class="overlay" id="overlay" onclick="if(event.target===this)closeDialog()">
+  <div class="dialog" role="dialog" aria-modal="true">
+    <div class="d-head">
+      <span class="d-title">保存预设</span>
+      <span class="d-sub">游戏低延迟</span>
+      <button class="close" onclick="closeDialog()" aria-label="关闭">✕</button>
+    </div>
+    <div class="d-body">
+      <div class="field">
+        <label>预设名称</label>
+        <input class="input" value="游戏低延迟" />
+      </div>
+
+      <div class="adv-note">常用项即「一键存当前配置」；高级分组可逐项勾选（共 36 个字段，按 6 大类归并）。</div>
+
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">常用</span>
+          <span class="pill">4</span>
+        </div>
+        <div class="g-body">
+          <label class="checkbox"><input type="checkbox" checked /> 视频编码 h265</label>
+          <label class="checkbox"><input type="checkbox" checked /> 码率 8M</label>
+          <label class="checkbox"><input type="checkbox" checked /> 帧率 60fps</label>
+          <label class="checkbox"><input type="checkbox" /> 录制 mp4</label>
+        </div>
+      </div>
+
+      <div class="group collapsed" id="advGroup">
+        <div class="g-head">
+          <span class="g-title">高级</span>
+          <span class="pill" id="advPill">32</span>
+          <span class="g-toggle" onclick="toggleAdv()">展开 ▸</span>
+        </div>
+        <div class="g-body">
+          <label class="checkbox"><input type="checkbox" /> 连接 · 最大尺寸 1080</label>
+          <label class="checkbox"><input type="checkbox" /> 连接 · 始终开启</label>
+          <label class="checkbox"><input type="checkbox" /> 音频 · 音源 default</label>
+          <label class="checkbox"><input type="checkbox" /> 控制 · 关闭屏保</label>
+          <label class="checkbox"><input type="checkbox" /> 录屏 · 格式 mp4</label>
+          <label class="checkbox"><input type="checkbox" /> 高级 · 缓冲 0</label>
+          <label class="checkbox"><input type="checkbox" /> 高级 · 关闭供电</label>
+          <label class="checkbox"><input type="checkbox" /> 视频 · 旋转 0</label>
+        </div>
+      </div>
+    </div>
+    <div class="d-foot">
+      <button class="btn btn-secondary btn-md" onclick="closeDialog()">取消</button>
+      <button class="btn btn-primary btn-md" id="saveBtn" onclick="savePreset(this)">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 分层表单查看弹窗（只读） -->
+<div class="overlay" id="overlayView" onclick="if(event.target===this)closeViewDialog()">
+  <div class="dialog" role="dialog" aria-modal="true" style="width:580px">
+    <div class="d-head">
+      <span class="d-title">预设字段分层</span>
+      <span class="d-sub">36 个字段 · 6 大类</span>
+      <button class="close" onclick="closeViewDialog()" aria-label="关闭">✕</button>
+    </div>
+    <div class="d-body">
+      <div class="adv-note">以下为「保存预设」时可选包含的字段分组。常用项覆盖 90% 场景；高级项按连接 / 视频 / 音频 / 控制 / 录屏 / 高级 6 类归并。</div>
+
+      <!-- 常用 -->
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">常用</span>
+          <span class="pill">4</span>
+          <span style="margin-left:auto;color:var(--accent);font-size:12px;font-weight:600">✓ 已勾选</span>
+        </div>
+        <div class="g-body" style="grid-template-columns:1fr 1fr">
+          <div style="color:var(--text);font-size:13px;padding:3px 0"><span style="color:var(--accent);margin-right:6px">●</span>视频编码 vcodec → h265</div>
+          <div style="color:var(--text);font-size:13px;padding:3px 0"><span style="color:var(--accent);margin-right:6px">●</span>码率 video-bit-rate → 8M</div>
+          <div style="color:var(--text);font-size:13px;padding:3px 0"><span style="color:var(--accent);margin-right:6px">●</span>帧率 max-fps → 60</div>
+          <div style="color:var(--text-dim);font-size:13px;padding:3px 0"><span style="color:var(--border);margin-right:6px">○</span>录制 record-format → mp4</div>
+        </div>
+      </div>
+
+      <!-- 连接 -->
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">连接 Connection</span>
+          <span class="pill">5</span>
+        </div>
+        <div class="g-body" style="grid-template-columns:1fr 1fr">
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">max-size / always-on / serialno / crop / lock-video-orientation</div>
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">display-id / tcpip / ...</div>
+        </div>
+      </div>
+
+      <!-- 视频 -->
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">视频 Video</span>
+          <span class="pill">8</span>
+        </div>
+        <div class="g-body" style="grid-template-columns:1fr 1fr">
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">vcodec / video-bit-rate / max-fps / camera-facing</div>
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">camera-ar / video-source / video-encoder / codec-options</div>
+        </div>
+      </div>
+
+      <!-- 音频 -->
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">音频 Audio</span>
+          <span class="pill">4</span>
+        </div>
+        <div class="g-body" style="grid-template-columns:1fr 1fr">
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">audio-source / audio-codec / audio-bit-rate / audio-buffer</div>
+          <div></div>
+        </div>
+      </div>
+
+      <!-- 控制 -->
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">控制 Control</span>
+          <span class="pill">7</span>
+        </div>
+        <div class="g-body" style="grid-template-columns:1fr 1fr">
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">turn-screen-off / stay-awake / power-off-on-close</div>
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">show-touches / key-repeat / mouse / clipboard-autosync</div>
+        </div>
+      </div>
+
+      <!-- 录屏 + 高级 -->
+      <div class="group">
+        <div class="g-head">
+          <span class="g-title">录屏 Record + 高级 Misc</span>
+          <span class="pill">8</span>
+        </div>
+        <div class="g-body" style="grid-template-columns:1fr 1fr">
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">record-format / no-audio-playback / v4l2-sink / webcam</div>
+          <div style="color:var(--text-dim);font-size:12px;padding:2px 0;font-family:var(--font-mono)">otg / readbuffer / window-title / wifi-opt / display-id</div>
+        </div>
+      </div>
+    </div>
+    <div class="d-foot">
+      <button class="btn btn-secondary btn-md" onclick="closeViewDialog()">关闭</button>
+      <button class="btn btn-primary btn-md" onclick="closeViewDialog();openDialog()">去编辑</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast">
+  <span class="t-ic">✓</span>
+  <span id="toastMsg">已保存预设</span>
+  <button class="t-undo" id="toastUndo" onclick="undoToast()">撤销</button>
+</div>
+
+<script>
+/* 颜色 token 注入展示区 */
+const tokens=[
+  ["COLOR_BG","#0f0f12","主窗口底"],
+  ["COLOR_CARD","#16161a","卡片 / 分组"],
+  ["COLOR_PANEL","#0a0a0d","命令预览 / 日志"],
+  ["COLOR_BAR","#0e0e11","标题栏 / 状态栏"],
+  ["COLOR_TEXT","#e8e8ed","主文字"],
+  ["COLOR_TEXT_MID","#d4d4db","次级文字"],
+  ["COLOR_TEXT_DIM","#9ca3af","标签 / 说明"],
+  ["COLOR_BORDER","#252529","控件边框 / 发丝线"],
+  ["COLOR_ACCENT","#34d399","强调翠绿"],
+  ["COLOR_ACCENT_HOVER","#4ade80","翠绿悬停"],
+  ["COLOR_STOP_HOVER","#ef4444","停止悬停红"],
+  ["COLOR_ERROR","#f87171","错误红"]
+];
+const sw=document.getElementById('swatches');
+tokens.forEach(([n,v,desc])=>{
+  const el=document.createElement('div');
+  el.className='swatch';
+  el.innerHTML=`<div class="chip" style="background:${v}"></div>
+    <div class="meta"><div class="name">${desc}</div><div class="val">${n} · ${v}</div></div>`;
+  sw.appendChild(el);
+});
+
+/* 导航高亮 */
+const navLinks=[...document.querySelectorAll('.sidebar a')];
+const sections=navLinks.map(a=>document.querySelector(a.getAttribute('href')));
+const obs=new IntersectionObserver(entries=>{
+  entries.forEach(e=>{
+    if(e.isIntersecting){
+      const id='#'+e.target.id;
+      navLinks.forEach(a=>a.classList.toggle('active',a.getAttribute('href')===id));
+    }
+  });
+},{rootMargin:'-20% 0px -70% 0px'});
+sections.forEach(s=>s&&obs.observe(s));
+
+/* 表格行选中 */
+document.getElementById('presetRows').addEventListener('click',e=>{
+  const tr=e.target.closest('tr');
+  if(!tr)return;
+  document.querySelectorAll('#presetRows tr').forEach(r=>r.classList.remove('selected'));
+  tr.classList.add('selected');
+});
+
+/* 弹窗 */
+function openDialog(){document.getElementById('overlay').classList.add('open')}
+function closeDialog(){document.getElementById('overlay').classList.remove('open')}
+function openViewDialog(){document.getElementById('overlayView').classList.add('open')}
+function closeViewDialog(){document.getElementById('overlayView').classList.remove('open')}
+function toggleAdv(){
+  const g=document.getElementById('advGroup');
+  const t=g.querySelector('.g-toggle');
+  g.classList.toggle('collapsed');
+  t.textContent=g.classList.contains('collapsed')?'展开 ▸':'收起 ▾';
+}
+
+/* 保存（loading → toast） */
+function savePreset(btn){
+  if(btn.disabled)return;
+  const orig=btn.innerHTML;
+  btn.disabled=true;
+  btn.innerHTML='<span class="spin"></span>保存中';
+  setTimeout(()=>{
+    btn.disabled=false;btn.innerHTML=orig;
+    closeDialog();
+    showToast('已保存预设');
+  },1200);
+}
+
+/* 按钮 loading 演示 */
+function demoLoading(btn){
+  if(btn.disabled)return;
+  const orig=btn.innerHTML;
+  btn.disabled=true;
+  btn.innerHTML='<span class="spin"></span>Loading';
+  setTimeout(()=>{btn.disabled=false;btn.innerHTML=orig;},1500);
+}
+
+/* Toast + 撤销 */
+let toastTimer=null;
+function showToast(msg,withUndo=true){
+  const t=document.getElementById('toast');
+  document.getElementById('toastMsg').textContent=msg;
+  document.getElementById('toastUndo').style.display=withUndo?'inline':'none';
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>t.classList.remove('show'),3200);
+}
+function undoToast(){document.getElementById('toast').classList.remove('show')}
+
+/* 表格行删除（带撤销） */
+let lastDeleted=null;
+document.getElementById('presetRows').addEventListener('dblclick',e=>{
+  const tr=e.target.closest('tr');
+  if(!tr||tr.dataset.protect)return;
+  lastDeleted={tr,html:tr.outerHTML};
+  tr.remove();
+  showToast('已删除预设',true);
+});
+</script>
+</body>
+</html>

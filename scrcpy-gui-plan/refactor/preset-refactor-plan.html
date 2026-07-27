@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>预设模块重构方案计划</title>
+<style>
+  :root{
+    --bg:#0f0f12; --card:#16161a; --panel:#08080b; --bar:#131316;
+    --text:#F5F5F7; --text-mid:#E4E4E7; --text-dim:#9ca3af;
+    --border:#252529; --hairline:#252529; --accent:#34d399; --accent-hover:#6ee7b7;
+    --accent-ink:#06281a; --warn:#F59E0B; --danger:#f87171;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:"Microsoft YaHei UI","PingFang SC","Segoe UI",system-ui,sans-serif;
+    line-height:1.6;font-size:14px}
+  .wrap{max-width:980px;margin:0 auto;padding:32px 28px 80px}
+  header{border-bottom:1px solid var(--hairline);padding-bottom:18px;margin-bottom:26px}
+  h1{font-size:24px;margin:0 0 6px;font-weight:700}
+  h1 .tag{font-size:12px;color:var(--accent);border:1px solid var(--accent);
+    border-radius:6px;padding:2px 8px;vertical-align:middle;margin-left:10px;font-weight:600}
+  .sub{color:var(--text-dim);font-size:13px}
+  h2{font-size:18px;margin:34px 0 14px;padding-left:10px;
+    border-left:3px solid var(--accent);font-weight:700}
+  h3{font-size:15px;margin:20px 0 8px;color:var(--text-mid)}
+  p{margin:8px 0;color:var(--text-mid)}
+  table{width:100%;border-collapse:collapse;margin:12px 0;font-size:13px}
+  th,td{border:1px solid var(--border);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--bar);color:var(--text);font-weight:600}
+  tr:nth-child(even) td{background:#1a1a1f}
+  code{background:var(--panel);border:1px solid var(--border);border-radius:4px;
+    padding:1px 5px;color:var(--accent);font-family:"Cascadia Code",Consolas,monospace;font-size:12.5px}
+  pre{background:var(--panel);border:1px solid var(--border);border-radius:8px;
+    padding:14px 16px;overflow:auto;color:var(--text-mid);font-size:12.5px;
+    font-family:"Cascadia Code",Consolas,monospace;line-height:1.5}
+  .badge{display:inline-block;font-size:12px;border-radius:6px;padding:2px 9px;font-weight:600}
+  .b-ok{background:rgba(52,211,153,.14);color:var(--accent);border:1px solid rgba(52,211,153,.4)}
+  .b-fix{background:rgba(248,113,113,.14);color:var(--danger);border:1px solid rgba(248,113,113,.4)}
+  .groups{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin:14px 0}
+  .gcard{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+  .gcard .gh{color:var(--accent);font-weight:700;font-size:13px;margin-bottom:6px}
+  .gcard .gk{color:var(--text-mid);font-size:12px;font-family:Consolas,monospace}
+  .phase{display:flex;gap:0;flex-wrap:wrap;margin:14px 0}
+  .pchip{flex:1;min-width:140px;background:var(--card);border:1px solid var(--border);
+    border-radius:10px;padding:12px 14px;margin:4px}
+  .pchip .pn{color:var(--accent);font-weight:700;font-size:14px}
+  .pchip .pf{color:var(--text-dim);font-size:12px;margin-top:4px}
+  ul{margin:8px 0;padding-left:22px;color:var(--text-mid)}
+  li{margin:4px 0}
+  .note{background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.3);
+    border-radius:8px;padding:10px 14px;color:var(--text-mid);font-size:13px;margin:12px 0}
+  .check{list-style:none;padding-left:4px}
+  .check li::before{content:"☐ ";color:var(--accent);font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>预设模块重构方案计划 <span class="tag">Preset Refactor Plan</span></h1>
+    <div class="sub">生成日期：2026-07-23 ｜ 范围：仅 <code>core/presets.py</code> + <code>app/controller.py</code> 预设接口 + <code>ui/preset_panel.py</code><br>
+    不触碰：<code>app/</code>（除预设接口）、<code>core/launcher.py</code>、<code>workers/</code>、<code>ui/tabs/*</code></div>
+  </header>
+
+  <h2>0. 背景与问题（来自代码审计）</h2>
+  <p>用户反馈「预设的选择、管理、设置都有很大问题」。审计确认以下根因：</p>
+  <table>
+    <tr><th>环节</th><th>当前实现</th><th>问题</th></tr>
+    <tr><td>存储 <code>core/presets.py</code></td><td>预设 = 整个 <code>self.state</code> 的整本 JSON 快照</td><td>含 <code>device</code>/<code>ip</code>/<code>connMode</code> 等连接字段；无字段白名单、无校验、无文件名 sanitize、无元数据；模块级函数与 <code>PresetManager</code> 类<b>双套路径</b>并存，易不一致</td></tr>
+    <tr><td>选择 <code>controller.load_preset</code></td><td><code>self.state = copy.deepcopy(loaded)</code> <b>整体替换</b></td><td>选预设把你<b>当前已选设备/IP/连接模式全冲掉</b>，所有 tab 回填、设备下拉重置 <span class="badge b-fix">最大痛点</span></td></tr>
+    <tr><td>管理 <code>PresetManageDialog</code></td><td>「新增」存整态（连带设备/IP）；「复制」绕过 controller 直写 <code>presets.save</code>；删活动预设后 <code>state["preset_name"]</code> 悬空</td><td>无描述、无字段选择、无清理</td></tr>
+    <tr><td>设置</td><td><b>整个产品没有设置入口</b></td><td>无法配置预设包含哪些字段</td></tr>
+  </table>
+  <div class="note">设计稿 <code>redesign.html</code> 预设栏仅「下拉 + 管理按钮」两件套（JS 是 log/toast 桩），未定义行为，导致实现走了「整态存读」这条有问题的路。</div>
+
+  <h2>1. 目标与原则（已与用户对齐）</h2>
+  <ul>
+    <li><b>预设只存参数，不含连接字段</b>：<code>connMode</code>/<code>device</code>/<code>ip</code>/<code>port</code>/<code>preset_name</code>/<code>running</code> 永不被预设覆盖或保存。切换预设不打断当前连接。</li>
+    <li><b>每个预设可配置包含哪些字段（这就是「设置」）</b>：新建/编辑预设时，勾选要纳入的字段，按组展示。</li>
+    <li><b>merge 语义</b>：<code>load_preset</code> 合并到当前 state，不替换。</li>
+    <li><b>单一可信路径</b>：收敛模块级函数 + 类双套为 <code>PresetManager</code> 单一 API（保留 <code>presets_dir()</code> 作为路径函数）。</li>
+    <li><b>向后兼容</b>：旧版整态 JSON 文件能读、读时剥离连接键，下次保存自动迁移为新 schema。</li>
+    <li><b>不改逻辑层行为</b>：<code>launcher.py</code>/<code>workers</code>/各 tab 字段声明不动；只新增「字段白名单」供预设读写过滤。</li>
+  </ul>
+
+  <h2>2. 字段白名单（来自现有 <code>self.register</code> 审计）</h2>
+  <h3>2.1 可入预设的参数键 <code>PRESETTABLE_KEYS</code>（共 35 个）</h3>
+  <div class="groups">
+    <div class="gcard"><div class="gh">画质 video · 7</div><div class="gk">vcodec maxSize bitrate maxFps crop capOri noVideo</div></div>
+    <div class="gcard"><div class="gh">音频 audio · 5</div><div class="gk">audio noAudioPlay acodec abitrate abuffer</div></div>
+    <div class="gcard"><div class="gh">控制 control · 9</div><div class="gk">control otg keyBoard mouse gamepad showTouches turnOff stayAwake powerOff</div></div>
+    <div class="gcard"><div class="gh">录制 record · 3</div><div class="gk">record recPath recFmt</div></div>
+    <div class="gcard"><div class="gh">窗口 window · 10</div><div class="gk">fullscreen ontop borderless noWindow noSaver winTitle renderFit winX winY winW winH</div></div>
+    <div class="gcard"><div class="gh">副屏 display · 1</div><div class="gk">displayId</div></div>
+  </div>
+  <h3>2.2 连接/运行时键（排除，永不入预设）</h3>
+  <p><code>connMode</code> <code>device</code> <code>ip</code> <code>port</code> <code>preset_name</code> <code>running</code></p>
+  <div class="note"><code>expert</code> 视图分层开关：建议<b>不包含</b>（属 UI 开关非 scrcpy 参数）；如后续需要可单独讨论。</div>
+  <p>白名单集中定义于 <code>core/presets.py</code>（或新建 <code>core/state_schema.py</code>），提供 <code>is_presettable(key)</code> 与 <code>PRESETTABLE_GROUPS</code>（供 GUI 分组渲染复选框）。</p>
+
+  <h2>3. 新存储 schema（<code>core/presets.py</code>）</h2>
+  <pre>{
+  "version": 1,
+  "name": "游戏低延迟",
+  "meta": { "description": "低延迟串流", "created": "2026-07-23T20:00:00", "updated": "2026-07-23T20:00:00" },
+  "params": { "vcodec": "h265", "bitrate": "8", "maxFps": "60", "control": true }
+}</pre>
+  <ul>
+    <li><code>PresetManager</code> 单一 API：<code>list()</code> / <code>load(name) -&gt; dict|None</code> / <code>save(name, params, description="")</code> / <code>rename(old,new)</code> / <code>delete(name)</code> / <code>exists(name)</code>。</li>
+    <li><b>保存过滤</b>：<code>save</code> 只写 <code>PRESETTABLE_KEYS</code> 内的键；连接键被静默丢弃。</li>
+    <li><b>文件名 sanitize</b>：<code>name</code> 去除 <code>\ / : * ? " &lt; &gt; |</code> 与首尾空格；空名拒绝；重名抛 <code>FileExistsError</code>（GUI 转「覆盖确认」）。</li>
+    <li><b>向后兼容</b>：<code>load</code> 检测——有 <code>params</code> 键 → 新 schema；否则视为旧整态，剥离排除键后当 <code>params</code> 返回（下次保存自动迁移）。</li>
+    <li>路径：<code>presets_dir()</code> 沿用（frozen → <code>~/.scrcpy-gui/presets</code>；源码 → <code>presets/</code>）。删除模块级 <code>save/load/list_presets</code> 的重复实现。</li>
+  </ul>
+
+  <h2>4. Controller 改造（<code>app/controller.py</code>）</h2>
+  <table>
+    <tr><th>方法</th><th>新行为</th></tr>
+    <tr><td><code>load_preset(name)</code></td><td><code>params = presets.load(name)["params"]</code>；<code>for k,v in params.items(): if is_presettable(k): self.state[k]=v</code>（<b>merge</b>）；<code>self.state["preset_name"]=name</code>；发射 <code>stateChanged</code>+<code>commandChanged</code>。<b>不碰连接键</b>。</td></tr>
+    <tr><td><code>save_preset(name, include_keys=None, description="")</code></td><td><code>include = include_keys or PRESETTABLE_KEYS</code>；<code>params = {k: self.state[k] for k in include if is_presettable(k) and k in self.state}</code>；<code>presets.save(name, params, description)</code>。</td></tr>
+    <tr><td><code>update_preset(name, include_keys, description)</code></td><td>重新以当前 state 的勾选字段保存（即「编辑/设置」入口）。</td></tr>
+    <tr><td><code>rename_preset(old,new)</code></td><td>同前；迁移 <code>state["preset_name"]</code> 若命中。</td></tr>
+    <tr><td><code>delete_preset(name)</code></td><td>删除；若 <code>state["preset_name"]==name</code> → 置 <code>""</code> 并 <code>stateChanged</code>。</td></tr>
+  </table>
+  <div class="note">关键修复：<code>load_preset</code> 从「整体替换」改为「合并」，彻底解决「选预设冲掉设备/IP」。</div>
+
+  <h2>5. GUI 改造（<code>ui/preset_panel.py</code>）</h2>
+  <h3>5.1 选择（保持下拉 + 管理按钮，对齐设计稿）</h3>
+  <ul>
+    <li><code>PresetPanel</code> 下拉不变；选中 → <code>presetChosen(name)</code> → <code>controller.load_preset</code>（现 merge，安全）。</li>
+    <li>下拉正确反映当前 <code>state["preset_name"]</code>。</li>
+  </ul>
+  <h3>5.2 管理对话框 <code>PresetManageDialog</code> 重做（含「设置」）</h3>
+  <ul>
+    <li><b>基本信息区</b>：名称（编辑时只读）+ 描述 <code>QLineEdit</code>。</li>
+    <li><b>包含字段区（= 设置核心）</b>：按 <code>PRESETTABLE_GROUPS</code> 渲染分组复选框，默认全选；勾选哪些存哪些。新建/编辑均经此配置。</li>
+    <li><b>操作</b>：保存 / 另存为（save as）、改名、删除（带活动预设清理）、复制。</li>
+    <li>删除走 <code>controller.delete_preset</code>；复制走 <code>controller.presets.save(新名, 原params)</code>（不触发 load，避免扰动视图）。</li>
+    <li>关闭后同步下拉 + 当前预设名。</li>
+  </ul>
+
+  <h2>6. 分阶段执行计划</h2>
+  <div class="phase">
+    <div class="pchip"><div class="pn">P1</div><div class="pf">core/presets.py<br>白名单 + 新 schema + sanitize + 收敛双路径 + 旧文件迁移</div></div>
+    <div class="pchip"><div class="pn">P2</div><div class="pf">app/controller.py<br>load_preset 改 merge；save/update/delete 预设接口</div></div>
+    <div class="pchip"><div class="pn">P3</div><div class="pf">ui/preset_panel.py<br>管理对话框重做（描述 + 分组字段勾选 = 设置）</div></div>
+    <div class="pchip"><div class="pn">P4</div><div class="pf">ui/main_window.py<br>确认 merge 回填正确；删活动预设下拉清空</div></div>
+    <div class="pchip"><div class="pn">P5</div><div class="pf">tests/*<br>更新 presets/panel/controller 用例，保留语义</div></div>
+    <div class="pchip"><div class="pn">P6</div><div class="pf">验证<br>全量 pytest + python main.py 目视</div></div>
+  </div>
+  <table>
+    <tr><th>阶段</th><th>文件</th><th>内容</th><th>验收</th></tr>
+    <tr><td>P1</td><td><code>core/presets.py</code></td><td>定义白名单/组/<code>is_presettable</code>；新 schema；sanitize；收敛双路径；旧文件迁移</td><td>单测：schema 读写、sanitize、旧文件迁移、过滤连接键</td></tr>
+    <tr><td>P2</td><td><code>app/controller.py</code></td><td><code>load_preset</code> 改 merge；<code>save_preset</code> 加 <code>include_keys</code>+<code>description</code>；新增 <code>update_preset</code>；<code>delete_preset</code> 清活动名</td><td>单测：merge 不碰连接键、保存只含勾选字段、删活动清 preset_name</td></tr>
+    <tr><td>P3</td><td><code>ui/preset_panel.py</code></td><td>管理对话框重做（描述 + 分组字段勾选 = 设置）；保存/另存/改名/删除/复制走 controller</td><td>单测：勾选仅存勾选字段、选择 merge 不重置设备、删活动清下拉</td></tr>
+    <tr><td>P4</td><td><code>ui/main_window.py</code></td><td>确认 <code>load_preset</code> merge 后 <code>stateChanged</code> 回填正确；删活动预设下拉清空</td><td>集成冒烟</td></tr>
+    <tr><td>P5</td><td><code>tests/*</code></td><td>更新 <code>test_presets.py</code>/<code>test_preset_panel.py</code>/<code>test_controller.py</code></td><td>全量 <code>pytest</code> 绿</td></tr>
+    <tr><td>P6</td><td>验证</td><td>系统 Python3.12 + offscreen 全量回归；<code>python main.py</code> 真实拉起目视</td><td>101+ 通过、目视 OK</td></tr>
+  </table>
+
+  <h2>7. 测试与验收清单</h2>
+  <ul class="check">
+    <li><code>save</code> 仅写 <code>PRESETTABLE_KEYS</code>；连接键被丢弃</li>
+    <li>文件名含非法字符被 sanitize；空名拒绝</li>
+    <li>旧版整态 JSON 能读并迁移</li>
+    <li><code>load_preset</code> 合并后 <code>device</code>/<code>ip</code>/<code>connMode</code> 不变</li>
+    <li><code>save_preset(include_keys=[...])</code> 仅存勾选字段</li>
+    <li>删除活动预设 → <code>state["preset_name"]=""</code> 且下拉回到「（无预设）」</li>
+    <li>管理对话框「设置」字段勾选生效</li>
+    <li>全量 <code>pytest</code> 通过、无回归</li>
+  </ul>
+
+  <h2>8. 风险与回退</h2>
+  <ul>
+    <li><b>风险</b>：旧预设文件（整态）被新代码读取后下次保存变新 schema——属预期迁移，无数据丢失（连接键本就不该存）。</li>
+    <li><b>回退</b>：本重构仅改预设链路，若出问题可 <code>git revert</code> 相关文件；<code>launcher/workers/tabs</code> 不受影响。</li>
+    <li><b>不打包</b>：本轮不重打 exe（沿用此前「不打包直接源码运行」决策）；如需打包，注意 <code>presets</code> 落 <code>~/.scrcpy-gui</code> 已支持。</li>
+  </ul>
+
+  <h2>9. 不在本次范围</h2>
+  <ul>
+    <li>全局设置对话框（默认启动预设/主题/存储位置）——用户本轮选择的是「预设内字段配置」作为「设置」，未选全局设置，故不纳入。</li>
+    <li>设计稿预设栏 UI 改动（保持下拉+管理按钮，符合 redesign.html）。</li>
+    <li>多设备芯片式重设计（独立 deferred 项）。</li>
+  </ul>
+</div>
+</body>
+</html>

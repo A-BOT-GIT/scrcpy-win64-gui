@@ -1,0 +1,1033 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>scrcpy GUI v4.0 · 重构 Demo</title>
+<!--
+  重构 GUI 交互 Demo —— 对齐 ui/main_window.py (redesign 去 Tab 平铺卡片版)。
+  配色严格取自 ui/theme.py 设计 token（Dark Pure Minimal）。
+  交互：USB/无线切换、一键无线投屏、基础|专家分层、预设选择、启动/停止运行态、
+        实时命令预览、实时日志。
+-->
+<style>
+:root{
+  --bg:#0f0f12; --card:#16161a; --panel:#0a0a0d; --bar:#0e0e11;
+  --text:#e8e8ed; --text-mid:#d4d4db; --text-dim:#9ca3af;
+  --border:#3a3a45; --hairline:#3a3a45;
+  --accent:#34d399; --accent-hover:#4ade80;
+  --warn:#F59E0B; --stop-hover:#ef4444; --error:#f87171;
+  --r-ctrl:8px; --r-card:10px; --r-sm:6px; --r-check:4px;
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:20px; --sp-6:24px;
+  --font-ui:"Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --font-mono:Consolas,Menlo,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#070708;color:var(--text);font-family:var(--font-ui);font-size:13px;
+  line-height:1.5;-webkit-font-smoothing:antialiased;padding:24px;height:calc(100vh - 48px);overflow:hidden}
+.app{width:100%;max-width:1180px;margin:0 auto;background:var(--bg);
+  border:1.5px solid var(--hairline);border-radius:12px;overflow:hidden;
+  box-shadow:0 24px 70px rgba(0,0,0,.6);display:flex;flex-direction:column;height:100%}
+
+/* 标题栏 */
+.titlebar{height:44px;display:flex;align-items:center;gap:var(--sp-3);
+  padding:0 var(--sp-4);background:var(--bar);border-bottom:1px solid var(--hairline)}
+.titlebar .dot{width:11px;height:11px;border-radius:50%}
+.titlebar .dot.r{background:var(--stop-hover)}
+.titlebar .dot.y{background:var(--warn)}
+.titlebar .dot.g{background:var(--accent)}
+.titlebar .title{font-weight:600;letter-spacing:.02em}
+.titlebar .ver{color:var(--text-dim);font-size:12px}
+.titlebar .spacer{flex:1}
+.title_btn{background:transparent;border:none;border-radius:var(--r-sm);
+  padding:4px 12px;color:var(--text-dim);font-size:14px;cursor:pointer}
+.title_btn:hover{background:var(--border);color:var(--text)}
+
+/* 错误红条 */
+.banner{display:none;align-items:center;gap:var(--sp-2);padding:8px var(--sp-4);
+  background:rgba(248,113,113,.12);border-bottom:1px solid var(--error);color:var(--error)}
+.banner.show{display:flex}
+.banner .b-close{margin-left:auto;background:transparent;border:none;color:var(--error);cursor:pointer;font-size:14px}
+
+/* 主体 */
+.body{flex:1;display:flex;min-height:0}
+.left{flex:1;display:flex;flex-direction:column;min-width:0}
+.left-header{flex:none;padding:var(--sp-4);padding-bottom:0;display:flex;flex-direction:column;gap:var(--sp-3)}
+.left-scroll{flex:1;overflow:auto;padding:var(--sp-2) var(--sp-1);display:flex;flex-direction:column;gap:var(--sp-3);border-right:15px solid transparent}
+
+/* 细窄深色滚动条（全局统一） */
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#3a3a45;border-radius:4px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#52525e;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-corner{background:transparent}
+
+/* 设备栏卡片 */
+.device_bar{background:var(--card);border:1.5px solid var(--hairline);border-radius:var(--r-card);padding:12px 14px}
+.device_bar .db-title{color:var(--text-dim);font-weight:600;letter-spacing:.05em;font-size:12px;margin-bottom:var(--sp-3);text-transform:uppercase}
+.segmented{display:inline-flex;background:var(--card);border:1px solid var(--hairline);border-radius:var(--r-ctrl);padding:3px}
+.seg_item{background:transparent;border:none;border-radius:var(--r-sm);padding:6px 22px;color:var(--text-dim);cursor:pointer;font-size:13px}
+.seg_item:hover{color:var(--text-mid)}
+.seg_item[active="true"]{background:var(--accent);color:#052e16;font-weight:600}
+.btn{font-family:var(--font-ui);font-size:13px;cursor:pointer;border-radius:var(--r-ctrl);
+  display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-2);border:1px solid transparent;line-height:1;transition:.15s}
+.btn-sm{height:28px;padding:0 12px;font-size:12px}
+.btn-md{height:34px;padding:0 14px}
+.btn-primary{background:var(--accent);color:#052e16;font-weight:600;border:none}
+.btn-primary:hover{background:var(--accent-hover)}
+.btn-primary:disabled{background:#1a2e22;color:#1a3a28;cursor:not-allowed}
+.btn-secondary{background:var(--card);border:1px solid var(--border);color:var(--text)}
+.btn-secondary:hover{background:#222228;border-color:#3d3d45}
+.btn-secondary:disabled{color:#52525b;cursor:not-allowed}
+.btn-danger{background:transparent;border:1px solid var(--stop-hover);color:var(--text)}
+.btn-danger:hover{border-color:var(--error);color:var(--error)}
+.auto_wifi{background:var(--accent);color:var(--text);border:1px solid var(--accent);padding:9px 18px;border-radius:var(--r-ctrl);font-weight:600;cursor:pointer;max-width:280px}
+.auto_wifi:hover{background:var(--accent-hover);border-color:var(--accent-hover)}
+.auto_wifi:disabled{background:#1a2e22;color:#1a3a28;border-color:transparent;cursor:not-allowed}
+.dev-row{display:flex;align-items:center;gap:var(--sp-2);margin-top:var(--sp-3)}
+.dev-row label{color:var(--text-dim);font-size:12px}
+.input,.select{background:var(--card);border:1px solid var(--border);border-radius:var(--r-ctrl);
+  padding:7px 10px;color:var(--text);font-family:var(--font-ui);font-size:13px}
+.input{width:140px}
+.input:focus,.select:focus{outline:none;border:1px solid var(--accent)}
+.select{flex:1;appearance:none;-webkit-appearance:none;
+  background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4l4 4 4-4' stroke='%239ca3af' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  background-repeat:no-repeat;background-position:right 10px center;padding-right:28px}
+.conn_opt{color:var(--text-dim);font-size:12px;margin-top:var(--sp-2)}
+.wifi_row{margin-top:var(--sp-3);display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2)}
+.wifi_row label{color:var(--text-dim);font-size:12px}
+
+/* 预设行 + 分段 */
+.toolbar{display:flex;align-items:center;gap:var(--sp-3);flex-wrap:wrap}
+.toolbar .seg-wrap{display:inline-flex;background:var(--card);border:1px solid var(--hairline);border-radius:var(--r-ctrl);padding:3px}
+.preset-row{flex:1;min-width:220px;display:flex;align-items:center;gap:var(--sp-2)}
+.preset-row label{color:var(--text-dim);font-size:12px;white-space:nowrap}
+.preset-row .select{flex:1}
+
+/* 卡片 */
+.card{background:var(--card);border:1.5px solid var(--hairline);border-radius:var(--r-card);padding:14px}
+.card h3{font-size:14px;font-weight:600;color:var(--text);margin-bottom:var(--sp-3)}
+.card .hint{color:var(--text-dim);font-size:12px;margin-top:var(--sp-2);line-height:1.45}
+.field{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);margin-bottom:var(--sp-3)}
+.field:last-child{margin-bottom:0}
+.field > label{color:var(--text-mid);font-size:13px;min-width:96px}
+.field .input,.field .select{width:auto;min-width:130px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:var(--sp-3) var(--sp-4)}
+.check{display:flex;align-items:center;gap:6px;color:var(--text-mid);cursor:pointer}
+.check input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+.fold{display:flex;align-items:center;gap:6px;color:var(--text-mid);cursor:pointer;margin-bottom:var(--sp-2)}
+.fold input{width:16px;height:16px;accent-color:var(--accent);cursor:pointer}
+.card.expert{display:none}
+body.expert .card.expert{display:block}
+body.expert .card.basic{display:none}
+
+/* 右侧：命令 + 日志 */
+.right{width:400px;flex:none;border-left:1px solid var(--hairline);background:var(--bg);
+  display:flex;flex-direction:column;min-height:0}
+.panel-h{padding:10px var(--sp-4);color:var(--text-dim);font-size:12px;font-weight:600;
+  letter-spacing:.04em;border-bottom:1px solid var(--hairline);display:flex;align-items:center;gap:var(--sp-2)}
+.panel-h .pill{margin-left:auto;font-family:var(--font-mono);font-size:11px;color:var(--accent);
+  background:rgba(52,211,153,.1);border:1px solid rgba(52,211,153,.25);border-radius:10px;padding:1px 8px}
+.cmd{background:var(--panel);border:1px solid var(--hairline);border-radius:var(--r-ctrl);
+  margin:var(--sp-3) var(--sp-4);padding:10px 12px;font-family:var(--font-mono);font-size:12px;
+  color:var(--accent);white-space:pre-wrap;word-break:break-all;line-height:1.55}
+.log{flex:1;overflow:auto;background:var(--panel);margin:0 var(--sp-4) var(--sp-4);
+  border:1px solid var(--hairline);border-radius:var(--r-ctrl);padding:10px 12px;
+  font-family:var(--font-mono);font-size:12px;line-height:1.6}
+.log .ln{white-space:pre-wrap;word-break:break-all}
+.log .info{color:var(--text-dim)}
+.log .scrcpy{color:var(--accent)}
+.log .warn{color:var(--warn)}
+.log .err{color:var(--error)}
+.log .ok{color:var(--accent)}
+
+/* 状态栏 */
+.statusbar{height:48px;display:flex;align-items:center;gap:var(--sp-4);
+  padding:0 var(--sp-5);background:var(--bar);border-top:1px solid var(--hairline)}
+.statusbar .live{display:flex;align-items:center;gap:var(--sp-3);color:var(--text-dim)}
+.statusbar .run-dot{color:var(--text-dim);font-size:14px}
+.statusbar .status-label{color:var(--text-dim);font-size:13px}
+.statusbar.run .run-dot{color:var(--accent)}
+.statusbar.run .status-label{color:var(--accent)}
+.statusbar .spacer{flex:1}
+.statusbar .ctrl{display:flex;gap:12px}
+
+/* Toast */
+.toast{position:fixed;left:50%;bottom:32px;transform:translateX(-50%) translateY(20px);
+  background:var(--card);border:1px solid var(--accent);border-radius:var(--r-ctrl);
+  padding:10px var(--sp-4);color:var(--text);opacity:0;pointer-events:none;
+  transition:.2s;z-index:200;box-shadow:0 12px 30px rgba(0,0,0,.4);font-size:13px}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 标题栏 -->
+  <div class="titlebar">
+    <span class="dot r"></span><span class="dot y"></span><span class="dot g"></span>
+    <span class="title">scrcpy GUI</span>
+    <span class="ver">v4.0 · 重构 Demo</span>
+    <span class="spacer"></span>
+    <!-- 背景色切换器（内嵌标题栏） -->
+    <div class="bg-switcher" id="bgSwitcher">
+      <span class="bg-label">背景</span>
+      <button class="bg-swatch" style="background:#0f0f12" onclick="setBg('#0f0f12','#0a0a0d','#16161a')" title="原版深炭"></button>
+      <button class="bg-swatch" style="background:#131316" onclick="setBg('#131316','#0d0d10','#1b1b20')" title="石墨"></button>
+      <button class="bg-swatch" style="background:#0e1418" onclick="setBg('#0e1418','#080c0f','#16202a')" title="深夜蓝"></button>
+      <button class="bg-swatch" style="background:#1a1410" onclick="setBg('#1a1410','#120d0a','#241c16')" title="暖夜"></button>
+      <button class="bg-swatch" style="background:#15131c" onclick="setBg('#15131c','#0d0c13','#1e1b29')" title="紫夜"></button>
+      <button class="bg-swatch" style="background:#18181b" onclick="setBg('#18181b','#101012','#222227')" title="中性灰"></button>
+      <label class="bg-custom" title="自定义背景色">
+        <input type="color" value="#0f0f12" oninput="setBgCustom(this.value)" />
+        <span>＋</span>
+      </label>
+    </div>
+    <button class="title_btn">⤢</button>
+    <button class="title_btn" style="color:var(--error)">✕</button>
+  </div>
+
+  <!-- 错误红条 -->
+  <div class="banner" id="banner">
+    <span id="bannerText">错误</span>
+    <button class="b-close" onclick="hideBanner()">✕</button>
+  </div>
+
+  <!-- 主体 -->
+  <div class="body">
+    <!-- 左列 -->
+    <div class="left">
+      <!-- 固定头部：设备栏 + 预设/分段 -->
+      <div class="left-header">
+        <!-- 设备栏卡片 -->
+        <div class="device_bar" id="deviceBar">
+          <div class="db-title">连接</div>
+          <div class="segmented" id="connSeg">
+            <button class="seg_item" id="segUsb" active="true" onclick="setConnMode('usb')">USB</button>
+            <button class="seg_item" id="segWifi" active="false" onclick="setConnMode('wifi')">无线</button>
+          </div>
+          <div style="margin-top:var(--sp-3)">
+            <button class="auto_wifi" id="autoBtn" onclick="autoWireless()">一键无线投屏</button>
+          </div>
+          <div class="dev-row">
+            <label>设备</label>
+            <select class="select" id="deviceCombo" onchange="onDeviceChange()">
+              <option value="">（未选择）</option>
+              <option value="emulator-5554">Pixel 7 (emulator-5554)</option>
+              <option value="abcdefg123456">Redmi K60 (abcdefg123456)</option>
+            </select>
+            <button class="btn btn-secondary btn-sm" onclick="refreshDevices()">刷新</button>
+          </div>
+          <div class="conn_opt" id="usbHint">USB 直连：选中设备后直接点底部启动</div>
+          <div class="wifi_row" id="wifiRow" style="display:none">
+            <label>无线 IP</label>
+            <input class="input" id="ipLine" placeholder="192.168.1.10" oninput="onIpChange()" />
+            <label>端口</label>
+            <input class="input" id="portSpin" value="5555" style="width:80px" />
+            <button class="btn btn-secondary btn-sm" id="connectBtn" onclick="connectWireless()">无线连接</button>
+            <label class="check"><input type="checkbox" id="wifiOpt" onchange="onWifiOpt(this)" /> 无线优化预设 (-b 2M -m 800)</label>
+          </div>
+        </div>
+
+        <!-- 预设行 + 基础/专家分段 -->
+        <div class="toolbar">
+          <div class="preset-row">
+            <label>预设</label>
+            <select class="select" id="presetSel" onchange="onPreset(this.value)">
+              <option value="">（无 / 自定义）</option>
+              <option value="game">游戏低延迟 · h265·8M·60fps</option>
+              <option value="record">高清录制 · h264·12M·录 mp4</option>
+              <option value="office">办公省电 · 关屏·断连恢复</option>
+            </select>
+            <button class="btn btn-ghost btn-sm" onclick="openManage()">管理</button>
+          </div>
+          <div class="seg-wrap" id="expertSeg">
+            <button class="seg_item" id="segBasic" active="true" onclick="setExpert(false)">基础</button>
+            <button class="seg_item" id="segExpert" active="false" onclick="setExpert(true)">专家</button>
+          </div>
+        </div>
+      </div><!-- /left-header -->
+
+      <!-- 滚动卡片区 -->
+      <div class="left-scroll">
+        <!-- 基础卡片：视频 -->
+        <div class="card basic">
+          <h3>视频</h3>
+          <div class="grid2">
+            <div class="field"><label>视频编解码器</label>
+              <select class="select" data-k="vcodec" onchange="upd(this)">
+                <option value="">默认 (h264)</option><option value="h265">H.265</option><option value="av1">AV1</option></select></div>
+            <div class="field"><label>最大尺寸 (-m)</label>
+              <select class="select" data-k="maxSize" onchange="upd(this)">
+                <option value="1920">1080p (1920×1080)</option><option value="1280">720p (1280×720)</option><option value="">不限制</option></select></div>
+            <div class="field"><label>码率 Mbps (-b)</label>
+              <select class="select" data-k="bitrate" onchange="upd(this)">
+                <option value="8">默认 (8M)</option><option value="4">4 Mbps</option><option value="2">2 Mbps</option><option value="1">1 Mbps</option><option value="">自定义</option></select></div>
+            <div class="field"><label>帧率上限</label>
+              <select class="select" data-k="maxFps" onchange="upd(this)">
+                <option value="60">60 fps</option><option value="30">30 fps</option><option value="">不限制</option></select></div>
+            <div class="field"><label>裁剪 (--crop)</label>
+              <select class="select" data-k="crop" onchange="upd(this)">
+                <option value="">不裁剪（全屏）</option></select></div>
+            <div class="field"><label>捕获方向</label>
+              <select class="select" data-k="capOri" onchange="upd(this)">
+                <option value="">不锁定</option><option value="@0">@0 竖</option><option value="@90">@90</option><option value="@180">@180</option><option value="@270">@270</option></select></div>
+          </div>
+          <label class="fold"><input type="checkbox" data-k="noVideo" onchange="upd(this)" /> 关闭视频（仅音频）</label>
+          <div class="hint">降低分辨率可显著提升性能（如 -m 1024）。H.265 画质更好，H.264 延迟更低。</div>
+        </div>
+
+        <!-- 基础卡片：录制 -->
+        <div class="card basic">
+          <h3>录制</h3>
+          <label class="fold"><input type="checkbox" data-k="record" onchange="upd(this)" /> 启用录制</label>
+          <div class="field" style="margin-top:var(--sp-2)"><label>输出文件</label>
+            <input class="input" style="width:200px" data-k="recPath" placeholder="screen_2026" oninput="upd(this)" /></div>
+          <div class="field"><label>格式</label>
+            <select class="select" data-k="recFmt" onchange="upd(this)">
+              <option value="mp4">MP4</option><option value="mkv">MKV</option></select></div>
+          <div class="hint">仅录制不显示：勾选「窗口」页的「无窗口」并启用录制即可后台录像。</div>
+        </div>
+
+        <!-- 专家卡片：音频 -->
+        <div class="card expert">
+          <h3>音频精细（需 Android 11+）</h3>
+          <div class="hint">控制声音编解码与传输：可关闭设备声音、指定音频编解码器、限制码率或设缓冲以降低延迟/卡顿。</div>
+          <label class="fold"><input type="checkbox" data-k="audio" checked onchange="upd(this)" /> 转发音频</label>
+          <label class="fold"><input type="checkbox" data-k="noAudioPlay" onchange="upd(this)" /> 不播放音频（--no-audio-playback）</label>
+          <div class="grid2" style="margin-top:var(--sp-3)">
+            <div class="field"><label>音频编解码器</label>
+              <select class="select" data-k="acodec" onchange="upd(this)">
+                <option value="">默认 (opus)</option><option value="aac">AAC</option><option value="flac">FLAC</option></select></div>
+            <div class="field"><label>音频码率 kbps</label>
+              <input class="input" style="width:100px" data-k="abitrate" placeholder="自动" oninput="upd(this)" /></div>
+            <div class="field"><label>缓冲 ms</label>
+              <input class="input" style="width:100px" data-k="abuffer" placeholder="自动" oninput="upd(this)" /></div>
+          </div>
+        </div>
+
+        <!-- 专家卡片：控制 -->
+        <div class="card expert">
+          <h3>控制精细</h3>
+          <div class="hint">精细调校输入与外设：键鼠/触控映射、手柄、OTG 直连、常亮与熄屏策略。</div>
+          <label class="fold"><input type="checkbox" data-k="control" checked onchange="upd(this)" /> 启用控制</label>
+          <label class="fold"><input type="checkbox" data-k="otg" onchange="upd(this)" /> OTG 模式（无需投屏）</label>
+          <div class="grid2" style="margin-top:var(--sp-2)">
+            <div class="field"><label>键盘模拟</label>
+              <select class="select" data-k="keyboard" onchange="upd(this)">
+                <option value="">SDK (默认)</option><option value="uhid">UHID (物理键盘)</option></select></div>
+            <div class="field"><label>鼠标模拟</label>
+              <select class="select" data-k="mouse" onchange="upd(this)">
+                <option value="">SDK (默认)</option><option value="uhid">UHID (物理鼠标)</option></select></div>
+          </div>
+          <label class="fold"><input type="checkbox" data-k="gamepad" onchange="upd(this)" /> 游戏手柄</label>
+          <label class="fold"><input type="checkbox" data-k="showTouches" onchange="upd(this)" /> 显示触摸点</label>
+          <label class="fold"><input type="checkbox" data-k="turnOff" onchange="upd(this)" /> 关闭设备屏幕</label>
+          <label class="fold"><input type="checkbox" data-k="stayAwake" onchange="upd(this)" /> 保持唤醒</label>
+          <label class="fold"><input type="checkbox" data-k="powerOff" onchange="upd(this)" /> 关闭时关机</label>
+        </div>
+
+        <!-- 专家卡片：窗口 -->
+        <div class="card expert">
+          <h3>窗口定位与渲染</h3>
+          <div class="hint">设定镜像窗口的形态与位置：全屏/置顶/无边框、自定义标题、渲染适配算法、固定坐标与尺寸。</div>
+          <label class="fold"><input type="checkbox" data-k="fullscreen" onchange="upd(this)" /> 启动即全屏 (-f)</label>
+          <label class="fold"><input type="checkbox" data-k="ontop" onchange="upd(this)" /> 置顶</label>
+          <label class="fold"><input type="checkbox" data-k="borderless" onchange="upd(this)" /> 无边框</label>
+          <label class="fold"><input type="checkbox" data-k="noWindow" onchange="upd(this)" /> 无窗口（仅录制/音频）</label>
+          <label class="fold"><input type="checkbox" data-k="noSaver" onchange="upd(this)" /> 禁用屏保</label>
+          <div class="field" style="margin-top:var(--sp-2)"><label>窗口标题</label>
+            <input class="input" style="width:200px" data-k="winTitle" placeholder="scrcpy" oninput="upd(this)" /></div>
+          <div class="field"><label>渲染适配</label>
+            <select class="select" data-k="renderFit" onchange="upd(this)">
+              <option value="">letterbox</option><option value="stretched">stretched</option><option value="unscaled">unscaled</option></select></div>
+          <div class="grid2">
+            <div class="field"><label>X</label><input class="input" style="width:80px" data-k="winX" oninput="upd(this)" /></div>
+            <div class="field"><label>Y</label><input class="input" style="width:80px" data-k="winY" oninput="upd(this)" /></div>
+            <div class="field"><label>宽</label><input class="input" style="width:80px" data-k="winW" oninput="upd(this)" /></div>
+            <div class="field"><label>高</label><input class="input" style="width:80px" data-k="winH" oninput="upd(this)" /></div>
+          </div>
+        </div>
+
+        <!-- 专家卡片：副屏 -->
+        <div class="card expert">
+          <h3>副屏 / 其他</h3>
+          <div class="field"><label>指定显示 ID</label>
+            <input class="input" style="width:100px" data-k="displayId" placeholder="0" oninput="upd(this)" /></div>
+          <div class="hint">多屏设备可选副屏（副屏控制需 Android 10+）。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右列：命令 + 日志 -->
+    <div class="right">
+      <div class="panel-h">命令预览 <span class="pill" id="cmdPill">实时</span></div>
+      <div class="cmd" id="cmd">scrcpy</div>
+      <div class="panel-h">实时日志 <span class="pill" id="logPill">0 行</span></div>
+      <div class="log" id="log"></div>
+    </div>
+  </div>
+
+  <!-- 状态栏 -->
+  <div class="statusbar" id="statusbar">
+    <div class="live">
+      <span class="run-dot" id="runDot">●</span>
+      <span class="status-label" id="statusLabel">已停止</span>
+    </div>
+    <span class="spacer"></span>
+    <div class="ctrl">
+      <button class="btn btn-danger btn-md" id="stopBtn" disabled onclick="stop()">停止 ■</button>
+      <button class="btn btn-primary btn-md" id="launchBtn" onclick="launch()">启动 ▶</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ---- 状态 ---- */
+const state={connMode:'usb',device:'',ip:'',port:'5555',wifiOpt:false,
+  vcodec:'',maxSize:'1920',bitrate:'8',maxFps:'60',crop:'',capOri:'',noVideo:false,
+  record:false,recPath:'',recFmt:'mp4',audio:true,noAudioPlay:false,acodec:'',abitrate:'',abuffer:'',
+  control:true,otg:false,keyboard:'',mouse:'',gamepad:false,showTouches:false,turnOff:false,stayAwake:false,powerOff:false,
+  fullscreen:false,ontop:false,borderless:false,noWindow:false,noSaver:false,winTitle:'',renderFit:'',winX:'',winY:'',winW:'',winH:'',displayId:''};
+
+function upd(el){
+  const k=el.dataset.k;
+  state[k]=el.type==='checkbox'?el.checked:el.value;
+  // 任一控件改动即视为自定义，清空预设选择
+  document.getElementById('presetSel').value='';
+  buildCmd();
+}
+function onPreset(v){
+  const map={game:{vcodec:'h265',bitrate:'8',maxFps:'60',noVideo:false,record:false},
+    record:{vcodec:'h264',bitrate:'12',maxFps:'60',record:true,recFmt:'mp4'},
+    office:{turnOff:true,stayAwake:false,powerOff:false,vcodec:'',bitrate:''}};
+  if(!v){buildCmd();return}
+  applyPreset(map[v]);
+  log(`[预设] 已加载：${v==='game'?'游戏低延迟':v==='record'?'高清录制':'办公省电'}`,'ok');
+  showToast('已应用预设');
+}
+function applyPreset(p){
+  // 重置相关键后再覆盖
+  ['vcodec','bitrate','maxFps','noVideo','record','recFmt','turnOff','stayAwake','powerOff'].forEach(k=>state[k]='');
+  Object.assign(state,p);
+  syncInputs();buildCmd();
+}
+function syncInputs(){
+  document.querySelectorAll('[data-k]').forEach(el=>{
+    const k=el.dataset.k;
+    if(el.type==='checkbox')el.checked=!!state[k];
+    else el.value=state[k]||'';
+  });
+}
+
+/* ---- 命令预览 ---- */
+function buildCmd(){
+  const a=['scrcpy'];
+  if(state.connMode==='wifi'&&state.ip)a.push(`--tcpip=${state.ip}:${state.port||5555}`);
+  if(state.vcodec)a.push(`--video-codec ${state.vcodec}`);
+  if(state.maxSize)a.push(`-m ${state.maxSize}`);
+  if(state.bitrate)a.push(`-b ${state.bitrate}M`);
+  if(state.maxFps)a.push(`--max-fps ${state.maxFps}`);
+  if(state.crop)a.push(`--crop ${state.crop}`);
+  if(state.capOri)a.push(`--lock-video-orientation ${state.capOri}`);
+  if(state.noVideo)a.push('--no-video');
+  if(state.record){a.push('--record');if(state.recPath)a.push(state.recPath+'.'+(state.recFmt||'mp4'));}
+  if(!state.audio)a.push('--no-audio');
+  if(state.noAudioPlay)a.push('--no-audio-playback');
+  if(state.acodec)a.push(`--audio-codec ${state.acodec}`);
+  if(state.abitrate)a.push(`--audio-bitrate ${state.abitrate}K`);
+  if(state.abuffer)a.push(`--audio-buffer ${state.abuffer}`);
+  if(!state.control)a.push('--no-control');
+  if(state.otg)a.push('--otg');
+  if(state.keyboard)a.push(`--keyboard ${state.keyboard}`);
+  if(state.mouse)a.push(`--mouse ${state.mouse}`);
+  if(state.gamepad)a.push('--gamepad');
+  if(state.showTouches)a.push('--show-touches');
+  if(state.turnOff)a.push('--turn-screen-off');
+  if(state.stayAwake)a.push('--stay-awake');
+  if(state.powerOff)a.push('--power-off-on-close');
+  if(state.fullscreen)a.push('-f');
+  if(state.ontop)a.push('--always-on-top');
+  if(state.borderless)a.push('--window-borderless');
+  if(state.noWindow)a.push('--no-window');
+  if(state.noSaver)a.push('--disable-screensaver');
+  if(state.winTitle)a.push(`--window-title "${state.winTitle}"`);
+  if(state.renderFit)a.push(`--render-driver ${state.renderFit}`);
+  if(state.winX||state.winY||state.winW||state.winH)
+    a.push(`--window-x ${state.winX||0} --window-y ${state.winY||0} --window-width ${state.winW||0} --window-height ${state.winH||0}`);
+  if(state.displayId)a.push(`--display-id ${state.displayId}`);
+  document.getElementById('cmd').textContent=a.join(' ');
+}
+
+/* ---- 日志 ---- */
+let logN=0;
+function log(msg,level='info'){
+  const el=document.getElementById('log');
+  const d=document.createElement('div');
+  d.className='ln '+level;
+  d.textContent='› '+msg;
+  el.appendChild(d);el.scrollTop=el.scrollHeight;
+  logN++;document.getElementById('logPill').textContent=logN+' 行';
+}
+
+/* ---- 连接模式 ---- */
+function setConnMode(m){
+  state.connMode=m;
+  document.getElementById('segUsb').setAttribute('active',m==='usb');
+  document.getElementById('segWifi').setAttribute('active',m==='wifi');
+  document.getElementById('usbHint').style.display=m==='usb'?'block':'none';
+  document.getElementById('wifiRow').style.display=m==='wifi'?'flex':'none';
+  recomputeConn();buildCmd();
+}
+function onIpChange(){state.ip=document.getElementById('ipLine').value.trim();recomputeConn();buildCmd();}
+function recomputeConn(){
+  const wifiEmpty=state.connMode==='wifi'&&!state.ip;
+  document.getElementById('connectBtn').disabled=running||wifiEmpty;
+  document.getElementById('autoBtn').disabled=running;
+}
+function onDeviceChange(){state.device=document.getElementById('deviceCombo').value;buildCmd();}
+function refreshDevices(){log('[设备] 刷新设备列表…','info');log('[设备] 发现 2 台设备','ok');}
+
+/* ---- 无线连接 / 一键投屏 ---- */
+function connectWireless(){
+  if(!state.ip){showBanner('请填写无线 IP 后连接');return}
+  log(`[无线] 正在连接 ${state.ip}:${state.port} …`,'info');
+  setTimeout(()=>log('[无线] TCP/IP 已就绪，设备已上线','ok'),900);
+}
+function autoWireless(){
+  if(running)return;
+  log('[无线] 一键无线投屏：自动 tcpip + connect …','info');
+  setTimeout(()=>log('[SCRCPY] INFO: Connecting to device…','scrcpy'),600);
+  setTimeout(()=>{log('[SCRCPY] INFO: Device connected, mirroring started','scrcpy');runUI(true);},1300);
+}
+
+/* ---- 基础/专家 ---- */
+function setExpert(on){
+  document.body.classList.toggle('expert',on);
+  document.getElementById('segBasic').setAttribute('active',!on);
+  document.getElementById('segExpert').setAttribute('active',on);
+}
+
+/* ---- 启动 / 停止 ---- */
+let running=false;
+function launch(){
+  // 内联校验
+  if(state.connMode==='wifi'&&!state.ip){showBanner('请填写无线 IP 后启动');document.getElementById('ipLine').focus();return;}
+  if(state.connMode==='usb'&&!state.device){showBanner('USB 模式请先选择设备');document.getElementById('deviceCombo').focus();return;}
+  log('[启动] 构建命令并拉起 scrcpy …','info');
+  log('[命令] '+document.getElementById('cmd').textContent,'scrcpy');
+  setTimeout(()=>{
+    log('[SCRCPY] INFO: Connecting to device…','scrcpy');
+    setTimeout(()=>{
+      log('[SCRCPY] INFO: Device connected, mirroring started','scrcpy');
+      runUI(true);
+      log('[运行] 60 fps · 8.0 Mbps','ok');
+    },700);
+  },300);
+}
+function stop(){
+  log('[停止] 正在终止 scrcpy 进程 …','warn');
+  setTimeout(()=>{log('[SCRCPY] WARN: Device disconnected','scrcpy');runUI(false);log('[运行] 已停止','info');},500);
+}
+function runUI(on){
+  running=on;
+  document.getElementById('stopBtn').disabled=!on;
+  document.getElementById('launchBtn').disabled=on;
+  const sb=document.getElementById('statusbar');
+  sb.classList.toggle('run',on);
+  document.getElementById('statusLabel').textContent=on?'运行中 · 60 fps · 8.0 Mbps':'已停止';
+  // 运行态禁用设备栏连接控件
+  document.getElementById('autoBtn').disabled=on;
+  document.getElementById('connectBtn').disabled=on;
+  document.getElementById('deviceCombo').disabled=on;
+  document.getElementById('ipLine').disabled=on;
+}
+
+/* ---- 错误红条 / Toast ---- */
+function showBanner(t){const b=document.getElementById('banner');document.getElementById('bannerText').textContent=t;b.classList.add('show');}
+function hideBanner(){document.getElementById('banner').classList.remove('show');}
+let toastT=null;
+function showToast(m){const t=document.getElementById('toast');t.textContent=m;t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),2600);}
+/* toast 是 showToast 的别名（保存/复制/删除等处统一调用） */
+function toast(m,type){showToast(m);}
+
+/* ---- 无线优化 ---- */
+function onWifiOpt(el){
+  state.wifiOpt=el.checked;
+  if(el.checked){showToast('无线优化已覆盖手动码率/分辨率');
+    state.bitrate='2';state.maxSize='800';syncInputs();buildCmd();
+    log('[无线优化] 已覆盖手动参数：-b 2M -m 800','warn');}
+}
+
+/* ---- 预设管理（列表 + 独立编辑弹窗）---- */
+var groupTagMap={
+  video:['h265','8M','60fps'],
+  audio:['opus','48k'],
+  control:['关屏','断连恢复'],
+  record:['h264','12M','录 mp4'],
+  window:['无边框','置顶'],
+  display:['副屏1']
+};
+function openManage(){
+  document.getElementById('manageOverlay').classList.add('open');
+}
+function closeManage(){
+  document.getElementById('manageOverlay').classList.remove('open');
+  closeEditDialog();
+}
+
+/* 打开编辑弹窗 */
+var currentEditId=null;
+var groupMap={
+  video:['f_vcodec','f_vbitrate','vfps','f_encoder'],
+  audio:['f_acodec','f_abitrate','f_noaudio'],
+  control:['f_tsoff','f_awake','f_pwroff'],
+  record:['f_rfmt','f_nodisp'],
+  window:['f_borderless','f_ontop','f_ww'],
+  display:['f_did','f_rot']
+};
+/* 勾选分组时自动套用的推荐默认值（零配置可用） */
+var smartDefaults={
+  video:{f_vcodec:'h265',f_vbitrate:'8M',vfps:'60',f_encoder:'MediaCodec'},
+  audio:{f_acodec:'opus',f_abitrate:'128K',f_noaudio:''},
+  control:{f_tsoff:'',f_awake:'',f_pwroff:''},
+  record:{f_rfmt:'mp4',f_nodisp:''},
+  window:{f_borderless:'',f_ontop:'',f_ww:''},
+  display:{f_did:'',f_rot:''}
+};
+/* 全选 / 清空分组 */
+function toggleAllGroups(on){
+  ['video','audio','control','record','window','display'].forEach(function(g){
+    var cb=document.getElementById('dlgCb_'+g);
+    if(cb && cb.checked!==on){cb.checked=on;applySmartDefaults(g,on);syncCardState(g,on);}
+  });
+}
+/* 预设默认值（每个预设各分组选中时的字段值） */
+var presetDefaults={
+  game:{name:'游戏低延迟',video:{vcodec:'h265',vbitrate:'8M',fps:'60',encoder:'MediaCodec'},audio:{},control:{},record:{},window:{},display:{}},
+  record:{name:'高清录制',video:{vcodec:'h264',vbitrate:'12M'},audio:{},control:{},record:{fmt:'mp4'},window:{},display:{}},
+  office:{name:'办公省电',video:{},audio:{},control:{tsoff:'1',awake:'1'},record:{},window:{borderless:'1',ontop:'1'},display:{}}
+};
+
+function openEditDialog(id){
+  currentEditId=id;
+  var pd=presetDefaults[id]||{};
+  document.getElementById('editDlgName').value=pd.name||'';
+  // 设置勾选 + 下拉值
+  ['video','audio','control','record','window','display'].forEach(function(g){
+    var cb=document.getElementById('dlgCb_'+g);
+    var hasFields=Object.keys(pd[g]||{}).length>0;
+    cb.checked=hasFields;
+    // 加载该预设在此分组的值
+    if(groupMap[g]){
+      groupMap[g].forEach(function(fid){
+        var el=document.getElementById(fid);if(!el)return;
+        // reset to first option
+        el.selectedIndex=0;
+        // apply saved value
+        var val=mapFieldVal(fid,pd[g]);
+        if(val)el.value=val;
+      });
+    }
+    syncCardState(g,cb.checked);
+  });
+  document.getElementById('editDlgOverlay').classList.add('open');
+}
+
+/* 字段 id → 预设数据 key 映射 */
+function mapFieldVal(fid,gData){
+  var m={
+    'f_vcodec':'vcodec','f_vbitrate':'vbitrate','vfps':'fps','f_encoder':'encoder',
+    'f_acodec':'acodec','f_abitrate':'abitrate','f_noaudio':'noaudio',
+    'f_tsoff':'tsoff','f_awake':'awake','f_pwroff':'pwroff',
+    'f_rfmt':'fmt','f_nodisp':'nodisp',
+    'f_borderless':'borderless','f_ontop':'ontop','f_ww':'ww',
+    'f_did':'did','f_rot':'rot'
+  };
+  var k=m[fid];return k?gData[k]:null;
+}
+
+/* 勾选/取消 → 切换卡片视觉状态（下拉始终可用） */
+function syncCardState(g,checked){
+  var card=document.getElementById('card-'+g);
+  if(!card)return;
+  // 不再 disable 下拉框，用户随时可操作所有字段
+}
+
+// 给所有 checkbox 绑 change（立即执行，脚本在 body 末尾）
+(function(){
+  ['video','audio','control','record','window','display'].forEach(function(g){
+    var cb=document.getElementById('dlgCb_'+g);
+    if(cb)cb.addEventListener('change',function(){
+      applySmartDefaults(g,this.checked);
+      syncCardState(g,this.checked);
+    });
+  });
+})();
+
+/* 勾选 → 套用推荐默认；取消 → 重置为「不覆盖」 */
+function applySmartDefaults(g,checked){
+  var defs=smartDefaults[g]||{};
+  groupMap[g].forEach(function(fid){
+    var el=document.getElementById(fid);if(!el)return;
+    el.value=checked?(defs[fid]!==undefined?defs[fid]:''):'';
+  });
+}
+
+/* 关闭编辑弹窗 */
+function closeEditDialog(){
+  document.getElementById('editDlgOverlay').classList.remove('open');
+  currentEditId=null;
+}
+
+/* 保存编辑 */
+function saveEditDialog(){
+  if(!currentEditId)return;
+  var newName=document.getElementById('editDlgName').value.trim();
+  if(!newName){toast('名称不能为空','error');return;}
+  // 从所有已勾选组的 select 收集 tag
+  var tags=[];
+  ['video','audio','control','record','window','display'].forEach(function(g){
+    var cb=document.getElementById('dlgCb_'+g);
+    if(!cb.checked)return;
+    if(groupMap[g]){
+      groupMap[g].forEach(function(fid){
+        var el=document.getElementById(fid);if(!el)return;
+        if(el.value){tags.push(el.value);}
+      });
+    }
+  });
+  var isNew=currentEditId.indexOf('new-')===0;
+  var item;
+  if(isNew){
+    // 新建：动态创建卡片
+    var pid='preset_'+currentEditId;
+    item=document.createElement('div');
+    item.className='manage-item';
+    item.dataset.preset=currentEditId;
+    item.id=pid;
+    item.innerHTML=
+      '<div class="manage-item-name">'+newName+'</div>'+
+      '<div class="manage-item-tags">'+tags.slice(0,5).map(function(t){return '<span class="tag">'+t+'</span>';}).join('')+'</div>'+
+      '<div class="manage-item-actions">'+
+        '<button class="btn btn-primary btn-sm" onclick="openEditDialog(\''+currentEditId+'\')">✎ 编辑</button>'+
+        '<button class="btn btn-ghost btn-sm" onclick="copyPreset(\''+currentEditId+'\')">复制</button>'+
+        '<button class="btn btn-danger-text btn-sm" onclick="deletePreset(\''+currentEditId+'\')">删除</button>'+
+      '</div>';
+    document.getElementById('manageList').appendChild(item);
+    // 把 id 注册到 openEditDialog 能找到的形式
+    // （新建的不需要 preset- 前缀映射，直接用 data-pattribute）
+  }else{
+    item=document.getElementById('preset-'+currentEditId);
+    item.querySelector('.manage-item-name').textContent=newName;
+    item.querySelector('.manage-item-tags').innerHTML=tags.slice(0,5).map(function(t){return '<span class="tag">'+t+'</span>';}).join('');
+  }
+  closeEditDialog();
+  toast(isNew?'已创建预设「'+newName+'」':'已保存预设「'+newName+'」','ok');
+}
+
+/* 新建预设 → 打开空白编辑弹窗 */
+var newPresetCounter=0;
+function openNewPreset(){
+  newPresetCounter++;
+  currentEditId='new-'+newPresetCounter;
+  document.getElementById('editDlgName').value='';
+  // 全部不勾选
+  ['video','audio','control','record','window','display'].forEach(function(g){
+    var cb=document.getElementById('dlgCb_'+g);
+    if(cb){cb.checked=false;syncCardState(g,false);}
+    // 重置所有下拉到默认值
+    if(groupMap[g]){
+      groupMap[g].forEach(function(fid){
+        var el=document.getElementById(fid);if(!el)return;
+        el.selectedIndex=0;
+      });
+    }
+  });
+  document.getElementById('editDlgOverlay').classList.add('open');
+}
+
+/* 复制 */
+function copyPreset(id){
+  var name=document.getElementById('preset-'+id).querySelector('.manage-item-name').textContent;
+  toast('已复制「'+name+'」为「'+name+' 副本」」','ok');
+}
+
+/* 删除 */
+function deletePreset(id){
+  var item=document.getElementById('preset-'+id);
+  var name=item.querySelector('.manage-item-name').textContent;
+  item.style.opacity='.4';item.style.pointerEvents='none';
+  toast('已删除「'+name+'」','error');
+  setTimeout(function(){item.style.opacity='1';item.style.pointerEvents='';toast('已撤销删除','ok');},3000);
+}
+
+/* 初始化 */
+buildCmd();
+log('[就绪] scrcpy GUI v4.0 · 重构 Demo 已加载','ok');
+log('[提示] 切换 USB/无线、基础/专家，或点「启动」体验完整链路','info');
+</script>
+
+<!-- 预设管理弹窗 -->
+<div class="manage-overlay" id="manageOverlay" onclick="if(event.target===this)closeManage()">
+  <div class="manage-dialog">
+    <div class="manage-head">
+      <span class="manage-title">预设管理</span>
+      <button class="manage-close" onclick="closeManage()">✕</button>
+    </div>
+    <div class="manage-body">
+      <div class="manage-list" id="manageList">
+        <!-- 新建预设卡片 -->
+        <div class="manage-item-new" onclick="openNewPreset()" title="从空白创建新预设">
+          <span class="manage-new-icon">＋</span>
+          <span class="manage-new-text">新建预设</span>
+        </div>
+        <div class="manage-item active" data-preset="game" id="preset-game">
+          <div class="manage-item-name">游戏低延迟</div>
+          <div class="manage-item-tags"><span class="tag">h265</span><span class="tag">8M</span><span class="tag">60fps</span></div>
+          <div class="manage-item-actions">
+            <button class="btn btn-primary btn-sm" onclick="openEditDialog('game')">✎ 编辑</button>
+            <button class="btn btn-ghost btn-sm" onclick="copyPreset('game')">复制</button>
+            <button class="btn btn-danger-text btn-sm" onclick="deletePreset('game')">删除</button>
+          </div>
+        </div>
+        <div class="manage-item" data-preset="record" id="preset-record">
+          <div class="manage-item-name">高清录制</div>
+          <div class="manage-item-tags"><span class="tag">h264</span><span class="tag">12M</span><span class="tag">录 mp4</span></div>
+          <div class="manage-item-actions">
+            <button class="btn btn-primary btn-sm" onclick="openEditDialog('record')">✎ 编辑</button>
+            <button class="btn btn-ghost btn-sm" onclick="copyPreset('record')">复制</button>
+            <button class="btn btn-danger-text btn-sm" onclick="deletePreset('record')">删除</button>
+          </div>
+        </div>
+        <div class="manage-item" data-preset="office" id="preset-office">
+          <div class="manage-item-name">办公省电</div>
+          <div class="manage-item-tags"><span class="tag">关屏</span><span class="tag">断连恢复</span></div>
+          <div class="manage-item-actions">
+            <button class="btn btn-primary btn-sm" onclick="openEditDialog('office')">✎ 编辑</button>
+            <button class="btn btn-ghost btn-sm" onclick="copyPreset('office')">复制</button>
+            <button class="btn btn-danger-text btn-sm" onclick="deletePreset('office')">删除</button>
+          </div>
+        </div>
+      </div>
+      <!-- 新建预设 -->
+      <div class="manage-new">
+        <div class="manage-label">快速保存当前配置为新预设</div>
+        <div class="manage-input-row">
+          <input type="text" class="input" placeholder="预设名称…" id="newPresetName" />
+          <button class="btn btn-primary btn-sm" onclick="var n=document.getElementById('newPresetName').value.trim();if(n){toast('已保存预设「'+n+'」','ok');document.getElementById('newPresetName').value='';}else{toast('请输入名称','error')}">保存</button>
+        </div>
+      </div>
+    </div>
+    <div class="manage-foot">
+      <button class="btn btn-secondary btn-md" onclick="closeManage()">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 独立编辑预设弹窗 -->
+<div class="edit-dlg-overlay" id="editDlgOverlay" onclick="if(event.target===this)closeEditDialog()">
+  <div class="edit-dlg">
+    <div class="edit-dlg-head">
+      <span class="edit-dlg-title">编辑预设</span>
+      <button class="manage-close" onclick="closeEditDialog()">✕</button>
+    </div>
+    <div class="edit-dlg-body">
+      <!-- 名称 -->
+      <div class="dlg-field">
+        <label class="dlg-label">预设名称</label>
+        <input type="text" class="input dlg-input" id="editDlgName" placeholder="输入预设名称…" />
+      </div>
+      <!-- 分组字段 -->
+      <div class="dlg-section-title">
+        <span>包含的字段分组</span>
+        <div class="dlg-section-actions">
+          <button class="btn btn-ghost btn-sm" onclick="toggleAllGroups(true)">全选</button>
+          <button class="btn btn-ghost btn-sm" onclick="toggleAllGroups(false)">清空</button>
+        </div>
+      </div>
+      <p class="dlg-hint">勾选分组即自动套用推荐值，加载预设时会覆盖对应参数；未勾选的分组保持当前界面值不变。点开的组才展开字段，已勾选的组边框转绿。</p>
+      <div class="dlg-grid">
+        <!-- 📹 视频 -->
+        <div class="dlg-group-card" id="card-video">
+          <label class="dlg-check-row"><input type="checkbox" id="dlgCb_video" /><span class="dlg-group-name">📹 视频</span></label>
+          <div class="dlg-field-list">
+            <div class="dlg-fld"><label class="fld-label">vcodec</label><select class="fld-select" id="f_vcodec"><option value="">—</option><option value="h265" selected>h265 (HEVC)</option><option value="h264">h264 (AVC)</option><option value="av1">av1</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">video-bit-rate</label><select class="fld-select" id="f_vbitrate"><option value="">—</option><option value="2M">2 Mbps (省流)</option><option value="4M">4 Mbps</option><option value="8M" selected>8 Mbps</option><option value="12M">12 Mbps</option><option value="20M">20 Mbps</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">max-fps</label><select class="fld-select" id="vfps"><option value="">—</option><option value="-1">不限制</option><option value="30">30 fps</option><option value="60" selected>60 fps</option><option value="120">120 fps</option></select></div>
+            <div class="dlg-fld"><label class="fld_label">encoder</label><select class="fld-select" id="f_encoder"><option value="">—</option><option value="MediaCodec">MediaCodec (硬件)</option><option value="OMX">OMX</option><option value="c2videodec">c2videodec</option></select></div>
+          </div>
+        </div>
+
+        <!-- 🔊 音频 -->
+        <div class="dlg-group-card" id="card-audio">
+          <label class="dlg-check-row"><input type="checkbox" id="dlgCb_audio" /><span class="dlg-group-name">🔊 音频</span></label>
+          <div class="dlg-field-list">
+            <div class="dlg-fld"><label class="fld-label">audio-codec</label><select class="fld-select" id="f_acodec"><option value="">—</option><option value="opus" selected>opus</option><option value="aac">aac</option><option value="raw">raw</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">audio-bit-rate</label><select class="fld-select" id="f_abitrate"><option value="">—</option><option value="64K">64 Kbps</option><option value="128K" selected>128 Kbps</option><option value="256K">256 Kbps</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">no-audio</label><select class="fld-select" id="f_noaudio"><option value="" selected>否（保留音频）</option><option value="1">是（禁用音频）</option></select></div>
+          </div>
+        </div>
+
+        <!-- 🎮 控制 -->
+        <div class="dlg-group-card" id="card-control">
+          <label class="dlg-check-row"><input type="checkbox" id="dlgCb_control" /><span class="dlg-group-name">🎮 控制</span></label>
+          <div class="dlg-field-list">
+            <div class="dlg-fld"><label class="fld-label">turn-screen-off</label><select class="fld-select" id="f_tsoff"><option value="" selected>否</option><option value="1">是（投屏关屏）</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">stay-awake</label><select class="fld-select" id="f_awake"><option value="" selected>跟随系统</option><option value="1">保持唤醒</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">power-off-on-close</label><select class="fld-select" id="f_pwroff"><option value="" selected>否</option><option value="1">是（断连关机）</option></select></div>
+          </div>
+        </div>
+
+        <!-- ⏺ 录制 -->
+        <div class="dlg-group-card" id="card-record">
+          <label class="dlg-check-row"><input type="checkbox" id="dlgCb_record" /><span class="dlg-group-name">⏺ 录制</span></label>
+          <div class="dlg-field-list">
+            <div class="dlg-fld"><label class="fld-label">record-format</label><select class="fld-select" id="f_rfmt"><option value="">—</option><option value="mp4" selected>mp4</option><option value="mkv">mkv</option><option value="webm">webm</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">no-display</label><select class="fld-select" id="f_nodisp"><option value="" selected>否（显示画面）</option><option value="1">是（纯录制无窗）</option></select></div>
+          </div>
+        </div>
+
+        <!-- 🪟 窗口 -->
+        <div class="dlg-group-card" id="card-window">
+          <label class="dlg-check-row"><input type="checkbox" id="dlgCb_window" /><span class="dlg-group-name">🪟 窗口</span></label>
+          <div class="dlg-field-list">
+            <div class="dlg-fld"><label class="fld-label">borderless</label><select class="fld-select" id="f_borderless"><option value="" selected>有边框</option><option value="1">无边框</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">always-on-top</label><select class="fld-select" id="f_ontop"><option value="" selected>否</option><option value="1">是（置顶）</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">window-width</label><select class="fld-select" id="f_ww"><option value="">自动</option><option value="960">960px</option><option value="1280">1280px</option><option value="1920">1920px</option></select></div>
+          </div>
+        </div>
+
+        <!-- 🖥 副屏 -->
+        <div class="dlg-group-card" id="card-display">
+          <label class="dlg-check-row"><input type="checkbox" id="dlgCb_display" /><span class="dlg-group-name">🖥 副屏</span></label>
+          <div class="dlg-field-list">
+            <div class="dlg-fld"><label class="fld-label">display-id</label><select class="fld-select" id="f_did"><option value="">主屏幕</option><option value="0">屏幕 0</option><option value="1" selected>屏幕 1</option><option value="2">屏幕 2</option></select></div>
+            <div class="dlg-fld"><label class="fld-label">rotation</label><select class="fld-select" id="f_rot"><option value="">不旋转</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="edit-dlg-foot">
+      <button class="btn btn-secondary btn-md" onclick="closeEditDialog()">取消</button>
+      <button class="btn btn-primary btn-md" onclick="saveEditDialog()">保存修改</button>
+    </div>
+  </div>
+<style>
+/* 预设管理弹窗 */
+.manage-overlay{position:fixed;inset:0;background:rgba(0,0,0,.55);display:none;align-items:center;justify-content:center;z-index:999;transition:.15s}
+.manage-overlay.open{display:flex}
+.manage-dialog{background:#16161a;border:1.5px solid #3a3a45;border-radius:10px;width:580px;max-height:70vh;display:flex;flex-direction:column;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+.manage-head{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;border-bottom:1px solid #3a3a45}
+.manage-title{font-size:14px;font-weight:600;color:#e8e8ed}
+.manage-close{background:none;border:none;color:#9ca3af;font-size:16px;cursor:pointer;padding:4px 8px;border-radius:4px}
+.manage-close:hover{color:#e8e8ed;background:#3a3a45}
+.manage-body{padding:16px 18px;overflow-y:auto;flex:1}
+.manage-list{display:flex;flex-direction:column;gap:8px;margin-bottom:16px}
+.manage-item{background:#0f0f12;border:1.5px solid #3a3a45;border-radius:8px;padding:12px 14px;display:flex;align-items:center;gap:14px;transition:.15s}
+.manage-item:hover{border-color:#34d39940}
+.manage-item.active{border-color:#34d39950;background:#0a0d0a}
+.manage-item-name{font-size:13px;font-weight:600;color:#e8e8ed;min-width:80px}
+.manage-item-tags{display:flex;gap:6px;flex:1}
+.manage-item-actions{display:flex;gap:6px}
+.manage-new{border-top:1px solid #3a3a45;padding-top:14px}
+.manage-label{font-size:12px;color:#9ca3af;margin-bottom:8px}
+.manage-input-row{display:flex;gap:8px}
+.manage-input-row .input{flex:1}
+.manage-foot{padding:12px 18px;border-top:1px solid #3a3a45;display:flex;justify-content:flex-end}
+.tag{font-family:'Cascadia Code','Consolas',monospace;font-size:11px;background:#1a1a1f;color:#9ca3af;border:1px solid #3a3a45;border-radius:4px;padding:2px 7px}
+.manage-item.active .tag{color:#34d399;border-color:#34d39930;background:#0a1a12}
+.btn-danger-text{background:none;border:1px solid transparent;color:#ef4444;font-size:12px;padding:5px 10px;border-radius:6px;cursor:pointer;font-family:'Microsoft YaHei UI',sans-serif;transition:.15s}
+.btn-danger-text:hover{background:#ef444415;border-color:#ef444440}
+
+/* 新建预设卡片 */
+.manage-item-new{background:transparent;border:1.5px dashed #3a3a45;border-radius:8px;padding:14px;display:flex;align-items:center;justify-content:center;gap:8px;cursor:pointer;transition:.15s}
+.manage-item-new:hover{border-color:#34d39980;background:#0a1a1240}
+.manage-item-new:active{transform:scale(.98)}
+.manage-new-icon{font-size:18px;color:#71717a;transition:.15s}
+.manage-item-new:hover .manage-new-icon{color:#34d399}
+.manage-new-text{font-size:13px;color:#9ca3af;font-weight:500;transition:.15s}
+.manage-item-new:hover .manage-new-text{color:#e8e8ed}
+
+/* ===== 独立编辑预设弹窗 ===== */
+.edit-dlg-overlay{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;z-index:1099;transition:.15s}
+.edit-dlg-overlay.open{display:flex}
+.edit-dlg{background:#16161a;border:1.5px solid #3a3a45;border-radius:12px;width:680px;max-height:82vh;display:flex;flex-direction:column;box-shadow:0 24px 80px rgba(0,0,0,.55)}
+.edit-dlg-head{display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid #3a3a45}
+.edit-dlg-title{font-size:15px;font-weight:600;color:#e8e8ed}
+.edit-dlg-body{padding:20px;overflow-y:auto;flex:1}
+.edit-dlg-foot{padding:14px 20px;border-top:1px solid #3a3a45;display:flex;justify-content:flex-end;gap:8px}
+
+/* 编辑表单字段 */
+.dlg-field{margin-bottom:18px}
+.dlg-label{font-size:12px;color:#9ca3af;display:block;margin-bottom:6px;font-weight:500}
+.dlg-input{width:100%;box-sizing:border-box}
+.dlg-section-title{font-size:13px;font-weight:600;color:#e8e8ed;margin:16px 0 6px}
+.dlg-hint{font-size:11px;color:#71717a;margin-bottom:12px;line-height:1.5}
+
+/* 分组卡片网格 */
+.dlg-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.dlg-group-card{background:#0f0f12;border:1.5px solid #3a3a45;border-radius:8px;padding:12px 14px;transition:.15s}
+.dlg-group-card:hover{border-color:#34d39940}
+.dlg-group-card:has(input:checked){border-color:#34d39950;background:#0a0d0a}
+.dlg-check-row{display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:6px}
+.dlg-check-row input[type=checkbox]{appearance:none;width:16px;height:16px;border:1.5px solid #3f3f46;border-radius:4px;background:#0a0a0d;cursor:pointer;position:relative;transition:.15s;flex-shrink:0}
+.dlg-check-row input[type=checkbox]:checked{background:#22c55e;border-color:#22c55e}
+.dlg-check-row input[type=checkbox]:checked::after{content:'';position:absolute;left:4.5px;top:2px;width:5px;height:9px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.dlg-group-name{font-size:13px;font-weight:600;color:#d4d4db}
+.dlg-group-card:has(input:checked) .dlg-group-name{color:#34d399}
+.dlg-group-fields{font-family:'Cascadia Code','Consolas',monospace;font-size:10.5px;color:#71717a;line-height:1.6}
+
+/* 分组内字段下拉列表（始终展开） */
+.dlg-field-list{display:flex;flex-direction:column;gap:7px;margin-top:8px}
+/* 勾选的组边框高亮 */
+.dlg-group-card:has(input:checked){border-color:#22c55e40}
+.dlg-group-card:has(input:checked) .dlg-group-name{color:#34d399}
+.dlg-fld{display:flex;align-items:center;gap:8px}
+.fld-label{font-family:'Cascadia Code','Consolas',monospace;font-size:11px;color:#9ca3af;min-width:110px;flex-shrink:0;text-align:right}
+.fld-select{flex:1;background:#0a0a0d;border:1px solid #3a3a45;border-radius:6px;color:#e8e8ed;padding:5px 8px;font-size:12px;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer;outline:none;transition:.15s;appearance:none;-webkit-appearance:none;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%239ca3af' fill='none' stroke-width='1.2'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center;padding-right:22px}
+.fld-select:hover{border-color:#3f3f46}
+.fld-select:focus{border-color:#34d399;box-shadow:0 0 0 2px rgba(52,211,153,.15)}
+.fld-select option{background:#16161a;color:#e8e8ed}
+.fld-select option[value=""]{color:#71717a}
+.dlg-section-actions{display:flex;gap:6px}
+.dlg-section-title{display:flex;align-items:center;justify-content:space-between}
+
+/* ===== 背景色实时切换器（内嵌标题栏） ===== */
+.bg-switcher{display:inline-flex;align-items:center;gap:4px;margin-right:10px;padding:3px 6px;background:#0a0a0d80;border:1px solid #3a3a4540;border-radius:8px;font-family:'Microsoft YaHei UI',sans-serif}
+.bg-label{font-size:10px;color:#71717a;margin-right:1px}
+.bg-swatch{width:16px;height:16px;border-radius:4px;border:1px solid #ffffff18;cursor:pointer;padding:0;transition:.15s}
+.bg-swatch:hover{transform:scale(1.15);border-color:#ffffff50}
+.bg-swatch:active{transform:.95}
+.bg-custom{position:relative;width:16px;height:16px;border-radius:4px;border:1px dashed #3f3f46;background:#0a0a0d;display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden}
+.bg-custom input[type=color]{position:absolute;inset:0;opacity:0;cursor:pointer;border:none;padding:0}
+.bg-custom span{font-size:11px;color:#52525b;pointer-events:none}
+</style>
+
+<script>
+/* 背景色实时切换 */
+function setBg(bg,panel,card){
+  var root=document.documentElement;
+  root.style.setProperty('--bg',bg);
+  root.style.setProperty('--panel',panel);
+  root.style.setProperty('--card',card);
+  document.body.style.background=shade(bg,-18);
+  document.querySelectorAll('.bg-swatch').forEach(function(s){s.style.outline='none'});
+}
+function setBgCustom(hex){
+  var panel=shade(hex,-8), card=shade(hex,12);
+  setBg(hex,panel,card);
+}
+/* 颜色明暗调节 */
+function shade(hex,pct){
+  hex=hex.replace('#','');
+  if(hex.length===3)hex=hex.split('').map(function(c){return c+c}).join('');
+  var n=parseInt(hex,16),r=(n>>16)&255,g=(n>>8)&255,b=n&255;
+  function a(c){return Math.max(0,Math.min(255,Math.round(c+(pct/100*255))))}
+  r=a(r);g=a(g);b=a(b);
+  return '#'+((1<<24)+(r<<16)+(g<<8)+b).toString(16).slice(1);
+}
+</script>
+
+</body></html>

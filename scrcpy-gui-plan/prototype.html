@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>scrcpy GUI 原型</title>
+<style>
+  :root{
+    --bg:#f4f6f8; --panel:#ffffff; --border:#e2e6ea; --text:#1f2329;
+    --muted:#8a9099; --primary:#2f7d4f; --primary-d:#256040; --accent:#eef5f0;
+    --code-bg:#1e2430; --code-fg:#e6edf3; --chip:#eef1f4;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+       background:var(--bg);color:var(--text);display:flex;justify-content:center;padding:24px}
+  .app{width:920px;background:var(--panel);border:1px solid var(--border);border-radius:12px;overflow:hidden;
+       box-shadow:0 8px 30px rgba(0,0,0,.08)}
+  .titlebar{display:flex;align-items:center;gap:10px;padding:12px 16px;background:#20262e;color:#fff}
+  .titlebar .dot{width:11px;height:11px;border-radius:50%;background:#ff5f56;box-shadow:18px 0 #ffbd2e,-18px 0 #27c93f;position:relative}
+  .titlebar .dot::after{content:"";position:absolute;left:18px;width:11px;height:11px;border-radius:50%;background:#ffbd2e}
+  .titlebar .dot::before{content:"";position:absolute;left:36px;width:11px;height:11px;border-radius:50%;background:#27c93f}
+  .titlebar h1{font-size:14px;font-weight:600;margin:0 0 0 54px;flex:1}
+  .titlebar .ver{font-size:12px;color:#9aa3ad}
+  .devicebar{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);background:var(--accent)}
+  .devicebar label{font-size:12px;color:var(--muted)}
+  select,input[type=text],input[type=number]{font:inherit;padding:6px 8px;border:1px solid var(--border);border-radius:7px;background:#fff;color:var(--text)}
+  input[type=text],input[type=number]{width:120px}
+  button{font:inherit;cursor:pointer;border:none;border-radius:7px;padding:7px 12px}
+  .btn-ghost{background:#fff;border:1px solid var(--border);color:var(--text)}
+  .btn-primary{background:var(--primary);color:#fff}
+  .btn-primary:hover{background:var(--primary-d)}
+  .tabs{display:flex;gap:2px;padding:0 12px;border-bottom:1px solid var(--border);background:#fafbfc}
+  .tab{padding:11px 14px;font-size:13px;color:var(--muted);border-bottom:2px solid transparent;cursor:pointer;user-select:none}
+  .tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
+  .panel{padding:18px 18px 8px;display:none}
+  .panel.active{display:block}
+  .row{display:flex;align-items:center;gap:14px;margin-bottom:14px;flex-wrap:wrap}
+  .field{display:flex;flex-direction:column;gap:5px}
+  .field>span{font-size:12px;color:var(--muted)}
+  .switch{display:inline-flex;align-items:center;gap:8px;font-size:13px}
+  .toggle{width:38px;height:22px;border-radius:11px;background:#cfd6dd;position:relative;transition:.2s;cursor:pointer;flex:none}
+  .toggle.on{background:var(--primary)}
+  .toggle::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;transition:.2s}
+  .toggle.on::after{left:18px}
+  .hint{font-size:11px;color:var(--muted);margin-top:-6px;margin-bottom:12px}
+  .footer{padding:14px 16px;border-top:1px solid var(--border);background:#fafbfc}
+  .footer .label{font-size:12px;color:var(--muted);margin-bottom:6px;display:flex;justify-content:space-between}
+  pre{margin:0;background:var(--code-bg);color:var(--code-fg);padding:12px 14px;border-radius:8px;font-size:12.5px;
+      font-family:"SFMono-Regular",Consolas,Menlo,monospace;white-space:pre-wrap;word-break:break-all}
+  .actions{display:flex;gap:10px;margin-top:12px;justify-content:flex-end}
+  .group-title{font-size:12px;font-weight:700;color:var(--primary);text-transform:uppercase;letter-spacing:.04em;margin:4px 0 12px}
+  .sep{height:1px;background:var(--border);margin:14px 0}
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="titlebar">
+    <div class="dot"></div>
+    <h1>scrcpy GUI</h1>
+    <span class="ver">v4.0 · 启动器原型</span>
+  </div>
+
+  <div class="devicebar">
+    <label>设备</label>
+    <select id="device">
+      <option value="">（未选择）</option>
+      <option value="abcdefg123456">Pixel 8 (abcdefg123456)</option>
+      <option value="emulator-5554">模拟器 (emulator-5554)</option>
+    </select>
+    <button class="btn-ghost" onclick="refresh()">刷新</button>
+    <label style="margin-left:12px">无线</label>
+    <input type="text" id="ip" placeholder="192.168.1.10">
+    <input type="number" id="port" value="5555" style="width:80px">
+    <button class="btn-ghost" onclick="connect()">连接</button>
+  </div>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="conn">连接</div>
+    <div class="tab" data-tab="video">显示</div>
+    <div class="tab" data-tab="audio">音频</div>
+    <div class="tab" data-tab="control">控制</div>
+    <div class="tab" data-tab="record">录制</div>
+    <div class="tab" data-tab="window">窗口</div>
+  </div>
+
+  <!-- 连接 -->
+  <div class="panel active" data-panel="conn">
+    <div class="group-title">连接方式</div>
+    <div class="row">
+      <label class="switch"><span class="toggle on" data-k="usb"></span>USB 自动</label>
+      <label class="switch"><span class="toggle" data-k="tcpip"></span>无线 TCP/IP</label>
+    </div>
+    <div class="hint">无线模式流程（官方）：查设备 IP → GUI 自动 <code>adb tcpip 5555</code> → <code>adb connect IP:5555</code> → 拔线运行 scrcpy（v4.0 可用 <code>--tcpip=IP:PORT</code> 一步完成）。</div>
+    <div class="row">
+      <label class="switch"><span class="toggle" data-k="wifiOpt"></span>无线优化预设（-b2M -m800）</label>
+      <button class="btn-ghost" onclick="backToUsb()">切回 USB (adb usb)</button>
+    </div>
+    <div class="sep"></div>
+    <div class="group-title">显示选择</div>
+    <div class="row">
+      <div class="field"><span>指定显示 ID</span><input type="number" id="displayId" placeholder="0"></div>
+    </div>
+    <div class="hint">多屏设备可用 <code>--display-id</code> 选择副屏（副屏控制需 Android 10+）。</div>
+  </div>
+
+  <!-- 显示 -->
+  <div class="panel" data-panel="video">
+    <div class="row">
+      <div class="field"><span>视频编解码器</span>
+        <select id="vcodec"><option value="">默认(h264)</option><option value="h265">H.265</option><option value="av1">AV1</option></select>
+      </div>
+      <div class="field"><span>最大尺寸 -m</span><input type="number" id="maxSize" placeholder="1920"></div>
+      <div class="field"><span>码率(Mbps) -b</span><input type="number" id="bitrate" placeholder="8"></div>
+      <div class="field"><span>帧率上限</span><input type="number" id="maxFps" placeholder="60"></div>
+    </div>
+    <div class="row">
+      <div class="field"><span>裁剪 W:H:X:Y</span><input type="text" id="crop" placeholder="1224:1440:0:0" style="width:150px"></div>
+      <div class="field"><span>捕获方向(锁定)</span>
+        <select id="capOri"><option value="">不锁定</option><option value="@0">@0 竖</option><option value="@90">@90</option><option value="@180">@180</option><option value="@270">@270</option></select>
+      </div>
+    </div>
+    <div class="hint">降低分辨率可显著提升性能（<code>scrcpy -m1024</code>）。H.265 画质更好，H.264 延迟更低。</div>
+    <div class="row">
+      <label class="switch"><span class="toggle" data-k="noVideo"></span>关闭视频（仅音频）</label>
+    </div>
+  </div>
+
+  <!-- 音频 -->
+  <div class="panel" data-panel="audio">
+    <div class="hint">音频转发需 Android 11+；低于该版本将自动忽略音频参数。</div>
+    <div class="row">
+      <label class="switch"><span class="toggle on" data-k="audio"></span>转发音频</label>
+      <label class="switch"><span class="toggle" data-k="noAudioPlay"></span>不播放音频</label>
+    </div>
+    <div class="row">
+      <div class="field"><span>音频编解码器</span>
+        <select id="acodec"><option value="">默认(opus)</option><option value="aac">AAC</option><option value="flac">FLAC</option></select>
+      </div>
+      <div class="field"><span>音频码率(kbps)</span><input type="number" id="abitrate" placeholder="128"></div>
+      <div class="field"><span>缓冲(ms)</span><input type="number" id="abuffer" placeholder="200"></div>
+    </div>
+  </div>
+
+  <!-- 控制 -->
+  <div class="panel" data-panel="control">
+    <div class="row">
+      <label class="switch"><span class="toggle on" data-k="control"></span>启用控制</label>
+      <label class="switch"><span class="toggle" data-k="otg"></span>OTG 模式（无需投屏）</label>
+    </div>
+    <div class="row">
+      <div class="field"><span>键盘模拟</span>
+        <select id="keyboard"><option value="">SDK(默认)</option><option value="uhid">UHID(物理键盘)</option></select>
+      </div>
+      <div class="field"><span>鼠标模拟</span>
+        <select id="mouse"><option value="">SDK(默认)</option><option value="uhid">UHID(物理鼠标)</option></select>
+      </div>
+      <label class="switch"><span class="toggle" data-k="gamepad"></span>游戏手柄</label>
+    </div>
+    <div class="sep"></div>
+    <div class="row">
+      <label class="switch"><span class="toggle" data-k="showTouches"></span>显示触摸点</label>
+      <label class="switch"><span class="toggle" data-k="turnOff"></span>关闭设备屏幕</label>
+      <label class="switch"><span class="toggle" data-k="stayAwake"></span>保持唤醒</label>
+      <label class="switch"><span class="toggle" data-k="powerOff"></span>关闭时关机</label>
+    </div>
+    <div class="hint">小米等机型若提示 INJECT_EVENTS 权限，需在开发者选项开启「USB 调试（安全设置）」并重启。</div>
+  </div>
+
+  <!-- 录制 -->
+  <div class="panel" data-panel="record">
+    <div class="row">
+      <label class="switch"><span class="toggle" data-k="record"></span>启用录制</label>
+    </div>
+    <div class="row">
+      <div class="field"><span>输出文件</span><input type="text" id="recPath" placeholder="record.mp4" style="width:200px"></div>
+      <div class="field"><span>格式</span>
+        <select id="recFmt"><option value="mp4">MP4</option><option value="mkv">MKV</option></select>
+      </div>
+    </div>
+    <div class="hint">仅录制不显示窗口：勾选「窗口」页的「无窗口」并启用录制即可后台录像。</div>
+  </div>
+
+  <!-- 窗口 -->
+  <div class="panel" data-panel="window">
+    <div class="row">
+      <label class="switch"><span class="toggle" data-k="fullscreen"></span>启动即全屏 (-f)</label>
+      <label class="switch"><span class="toggle" data-k="ontop"></span>置顶</label>
+      <label class="switch"><span class="toggle" data-k="borderless"></span>无边框</label>
+      <label class="switch"><span class="toggle" data-k="noWindow"></span>无窗口(仅录制/音频)</label>
+    </div>
+    <div class="row">
+      <div class="field"><span>窗口标题</span><input type="text" id="winTitle" placeholder="My device"></div>
+      <div class="field"><span>渲染适配</span>
+        <select id="renderFit"><option value="">letterbox</option><option value="stretched">stretched</option><option value="unscaled">unscaled</option></select>
+      </div>
+      <label class="switch"><span class="toggle" data-k="noSaver"></span>禁用屏保</label>
+    </div>
+    <div class="row">
+      <div class="field"><span>X</span><input type="number" id="winX" placeholder="100" style="width:70px"></div>
+      <div class="field"><span>Y</span><input type="number" id="winY" placeholder="100" style="width:70px"></div>
+      <div class="field"><span>宽</span><input type="number" id="winW" placeholder="800" style="width:70px"></div>
+      <div class="field"><span>高</span><input type="number" id="winH" placeholder="600" style="width:70px"></div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <div class="label"><span>命令预览（实时拼装）</span><button class="btn-ghost" style="padding:2px 8px;font-size:11px" onclick="copyCmd()">复制</button></div>
+    <pre id="cmd">scrcpy</pre>
+    <div class="actions">
+      <button class="btn-ghost" onclick="savePreset()">保存预设</button>
+      <button class="btn-primary" onclick="launch()">启动 ▶</button>
+    </div>
+  </div>
+</div>
+
+<script>
+  // 标签切换
+  document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+    document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
+    t.classList.add('active');
+    document.querySelector(`.panel[data-panel="${t.dataset.tab}"]`).classList.add('active');
+  });
+  // 开关
+  document.querySelectorAll('.toggle').forEach(tg=>tg.onclick=()=>{tg.classList.toggle('on');build();});
+  // 输入变化
+  document.querySelectorAll('select,input').forEach(el=>el.addEventListener('input',build));
+
+  function on(k){const e=document.querySelector(`.toggle[data-k="${k}"]`);return e&&e.classList.contains('on');}
+  function val(id){const e=document.getElementById(id);return e?e.value.trim():'';}
+
+  function build(){
+    const a=['scrcpy'];
+    if(val('device')) a.push(`-s ${val('device')}`);
+    if(on('tcpip')){const ip=val('ip')||'192.168.1.10';const p=val('port')||'5555';a.push(`--tcpip=${ip}:${p}`);}
+    if(val('displayId')) a.push(`--display-id=${val('displayId')}`);
+    // 显示
+    if(val('vcodec')) a.push(`--video-codec=${val('vcodec')}`);
+    if(on('wifiOpt')){
+      a.push('-b 2M','-m 800'); // Wi-Fi 优化：自动降码率/分辨率
+    } else {
+      if(val('maxSize')) a.push(`-m ${val('maxSize')}`);
+      if(val('bitrate')) a.push(`-b ${val('bitrate')}M`);
+    }
+    if(val('maxFps')) a.push(`--max-fps=${val('maxFps')}`);
+    if(val('crop')) a.push(`--crop=${val('crop')}`);
+    if(val('capOri')) a.push(`--capture-orientation=${val('capOri')}`);
+    if(on('noVideo')) a.push('--no-video');
+    // 音频
+    if(!on('audio')) a.push('--no-audio');
+    if(on('noAudioPlay')) a.push('--no-audio-playback');
+    if(val('acodec')) a.push(`--audio-codec=${val('acodec')}`);
+    if(val('abitrate')) a.push(`--audio-bitrate=${val('abitrate')}K`);
+    if(val('abuffer')) a.push(`--audio-buffer=${val('abuffer')}`);
+    // 控制
+    if(!on('control')) a.push('--no-control');
+    if(on('otg')) a.push('--otg');
+    if(val('keyboard')) a.push(`--keyboard=${val('keyboard')}`);
+    if(val('mouse')) a.push(`--mouse=${val('mouse')}`);
+    if(on('gamepad')) a.push('--gamepad=uhid');
+    if(on('showTouches')) a.push('--show-touches');
+    if(on('turnOff')) a.push('--turn-screen-off');
+    if(on('stayAwake')) a.push('--stay-awake');
+    if(on('powerOff')) a.push('--power-off-on-close');
+    // 录制
+    if(on('record')){const p=val('recPath')||'record.mp4';a.push(`--record=${p}`);a.push(`--record-format=${val('recFmt')}`);}
+    // 窗口
+    if(on('fullscreen')) a.push('--fullscreen');
+    if(on('ontop')) a.push('--always-on-top');
+    if(on('borderless')) a.push('--window-borderless');
+    if(on('noWindow')) a.push('--no-window');
+    if(val('winTitle')) a.push(`--window-title=${val('winTitle')}`);
+    if(val('renderFit')) a.push(`--render-fit=${val('renderFit')}`);
+    if(on('noSaver')) a.push('--disable-screensaver');
+    if(val('winX')) a.push(`--window-x=${val('winX')}`);
+    if(val('winY')) a.push(`--window-y=${val('winY')}`);
+    if(val('winW')) a.push(`--window-width=${val('winW')}`);
+    if(val('winH')) a.push(`--window-height=${val('winH')}`);
+    document.getElementById('cmd').textContent=a.join(' ');
+  }
+  function refresh(){/* 原型：实际调用 adb devices */ build();}
+  function connect(){
+    const ip=val('ip')||'192.168.1.10', p=val('port')||'5555';
+    alert('无线连接流程：\n1) adb tcpip '+p+'\n2) adb connect '+ip+':'+p+'\n3) 拔线后启动 scrcpy');
+    build();
+  }
+  function backToUsb(){alert('切回有线：执行 adb usb');}
+  function copyCmd(){navigator.clipboard.writeText(document.getElementById('cmd').textContent);}
+  function savePreset(){alert('原型：实际写入 ~/.scrcpy-gui/presets/*.json');}
+  function launch(){alert('原型：实际执行\n'+document.getElementById('cmd').textContent);}
+  build();
+</script>
+</body>
+</html>
