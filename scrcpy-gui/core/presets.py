@@ -207,15 +207,25 @@ class PresetManager:
         }
 
     # ---- 写入 ----
-    def save(self, name: str, params: dict, description: str = "") -> str:
+    def save(
+        self,
+        name: str,
+        params: dict,
+        description: str = "",
+        *,
+        overwrite: bool = True,
+    ) -> str:
         """保存预设：仅写 ``PRESETTABLE_KEYS`` 内的键，连接键被静默丢弃。
 
-        ``name`` 会被 ``sanitize_name`` 清洗；重名（同目录已存在且非自身更新）
-        抛 ``FileExistsError``；空名抛 ``ValueError``。
+        ``name`` 会被 ``sanitize_name`` 清洗；当 ``overwrite=False`` 时，重名会
+        抛 ``FileExistsError``，用于“新建预设”等不能静默覆盖用户数据的操作。
+        编辑既有预设则显式传入 ``overwrite=True``。
         """
         name = sanitize_name(name)
         filtered = {k: v for k, v in params.items() if is_presettable(k)}
         existing = _load_raw(self._dir(), name)
+        if existing is not None and not overwrite:
+            raise FileExistsError(f"预设“{name}”已存在")
         now = _now_iso()
         if isinstance(existing, dict) and isinstance(existing.get("params"), dict):
             # 更新既有：保留未改的 meta，刷新 updated / description

@@ -1,514 +1,444 @@
-"""scrcpy GUI 主窗口（薄壳视图层，redesign 去 Tab 版）。
+"""Demo 规格的主窗口，视图层只经 AppController 驱动业务。"""
+from __future__ import annotations
 
-组装 TitleBar + DeviceBar（垂直卡片）+ 预设行 + [基础|专家] 分段 + 卡片滚动区
-+ CommandPanel + LogPanel + 状态栏，把视图事件转发给 AppController，并把
-controller 的 8 个信号接到各面板。
-
-布局（候选 B，宽度 ≥ LAYOUT_BREAKPOINT_PX）：左列 = DeviceBar 卡片 + 预设行 +
-基础|专家 分段 + 卡片滚动区；右列 = 命令预览 + 实时日志常驻侧栏。
-布局（候选 A，< 断点）：上下布局，底部抽屉收纳命令/日志。
-
-硬约束：本文件不直接调用底层 adb 或进程启动逻辑——这些全部位于 app 层
-（AppController）。颜色一律走 ``ui.theme`` 的 COLOR_* token，无裸 hex。
-断点常量唯一真源为 ``app.signals.LAYOUT_BREAKPOINT_PX``，禁止在此硬编码 1100。
-"""
-
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtWidgets import (
-    QLabel,
-    QHBoxLayout,
-    QLayout,
-    QMainWindow,
-    QPushButton,
-    QScrollArea,
-    QSizePolicy,
-    QStatusBar,
-    QVBoxLayout,
-    QWidget,
-)
+from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget
 
 from app.controller import AppController
-from app.signals import EXPERT_KEY, LAYOUT_BREAKPOINT_PX
-from ui.preset_panel import PresetPanel
-from ui.status_banner import StatusBanner
-from ui.theme import (
-    COLOR_ACCENT,
-    COLOR_BAR,
-    COLOR_HAIRLINE,
-    COLOR_TEXT_DIM,
-    THEME_QSS,
-)
-from ui.toast import Toast
-from ui.widgets import TitleBar
+from core.appearance import Appearance, AppearanceStore, tokens_for
+from ui.appearance import AppearancePopover
+from ui.cards import build_all_cards
 from ui.device_bar import DeviceBar
-from ui.command_panel import CommandPanel
-from ui.log_panel import LogPanel
-from ui.tabs import (
-    AudioTab,
-    ControlTab,
-    DisplayTab,
-    RecordTab,
-    VideoTab,
-    WindowTab,
-)
+from ui.fields import read_value, write_value
+from ui.panels import CommandPanel, StatusBanner, Toast
+from ui.preset_panel import PresetManageDialog, PresetPanel
+from ui.app_qss import build_qss
 
 
-class CollapsibleDrawer(QWidget):
-    """底部抽屉容器（候选 A 用）：折叠态仅显示标题栏，展开态承载命令/日志面板。"""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        v = QVBoxLayout(self)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(0)
-
-        self._header = QPushButton("命令 / 日志  ▴")
-        self._header.setObjectName("drawer_header")
-        self._header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._header.clicked.connect(self.toggle)
-        v.addWidget(self._header)
-
-        self._body = QWidget()
-        self.body_layout = QVBoxLayout(self._body)
-        self.body_layout.setContentsMargins(12, 8, 12, 8)
-        self.body_layout.setSpacing(8)
-        v.addWidget(self._body)
-
-        self._expanded = True
-        self._style_header()
-        self.collapse()
-
-    def _style_header(self) -> None:
-        self._header.setStyleSheet(
-            f"background:{COLOR_BAR}; color:{COLOR_TEXT_DIM}; "
-            f"border:1px solid {COLOR_HAIRLINE}; border-radius:8px; "
-            f"text-align:left; padding:8px 12px;"
-        )
-
-    def toggle(self) -> None:
-        """点击标题栏：在展开/折叠间切换。"""
-        if self._expanded:
-            self.collapse()
-        else:
-            self.expand()
-
-    def expand(self) -> None:
-        """展开抽屉，显示命令/日志主体。"""
-        self._body.setVisible(True)
-        self._header.setText("命令 / 日志  ▾")
-        self._expanded = True
-
-    def collapse(self) -> None:
-        """折叠抽屉，仅保留标题栏（候选 A 默认态）。"""
-        self._body.setVisible(False)
-        self._header.setText("命令 / 日志  ▴")
-        self._expanded = False
-
-
-class MainWindow(QMainWindow):
-    """薄壳主窗口：只负责布局与信号接线，所有逻辑委托给 AppController。"""
-
+class MainWindow(QWidget):
     def __init__(self, controller: AppController) -> None:
         super().__init__()
-        self._controller = controller
-        self._prev_wifi_opt = False
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        self.setStyleSheet(THEME_QSS)
-        self.setWindowTitle("scrcpy GUI  v4.0")
-        # 初始尺寸 ≥ 断点，默认进入候选 B（左右分栏）
-        self.resize(1200, 760)
-        self.setMinimumWidth(800)
+        self._controller = controller
+        self._controls: dict[str, QWidget] = {}
+        self._cards: dict[str, QWidget] = {}
+        self._refilling = False
+        self._drag_offset = None
+        self._appearance_store = AppearanceStore()
+        self._appearance = self._appearance_store.load()
+        self._theme_tokens = tokens_for(self._appearance)
+        self._appearance_popup: AppearancePopover | None = None
 
-        # resize 去抖定时器：拖动时不频繁切换布局（120ms）
-        self._resize_timer = QTimer(self)
-        self._resize_timer.setSingleShot(True)
-        self._resize_timer.timeout.connect(self._on_debounced_resize)
-        self._current_mode = None  # "B" / "A" / None
-        self._build_layout()
-        self._wire_signals()
+        self.setObjectName("app")
+        self.setWindowTitle("scrcpy-gui")
+        self.resize(1180, 760)
+        self.setMinimumSize(980, 640)
+        self.setStyleSheet(build_qss(self._theme_tokens))
+        self._set_demo_defaults()
+        self._build_shell()
+        self._build_title_bar()
+        self._build_banner()
+        self._build_body()
+        self._build_status_bar()
+        self._build_toast()
+        self._sync_window_chrome()
+        self._wire_controller()
         self._wire_controls()
-
-        # 初始进入候选 B（依据初始宽度），把共享控件放入对应宿主
-        self._apply_layout_mode(self._mode_for_width(self.width()))
-
-        # 初始回填：把 controller 权威 state 同步到各卡片（apply_state 内部 blockSignals，
-        # 不会反向污染 controller）；随后触发一次命令预览，并刷新设备列表。
-        for tab in self._tabs:
-            tab.apply_state(self._controller.state)
-        self._apply_seg(self._controller.state.get(EXPERT_KEY, False))
-        self._controller.set_value("device", self._controller.state.get("device") or "")
+        self._init_command()
+        self._apply_expert(False)
         self._controller.refresh_devices()
-        # 初始同步一次业务状态→UI（覆盖预设可用性/分段/运行态等），避免初始态
-        # 依赖控件默认值巧合（风险 B：初始 wifiOpt=True 时预设下拉应禁用）。
-        self._on_state(self._controller.state)
-        self._apply_run_ui(getattr(self._controller, "_proc", None) is not None)
 
-    # ---------------- 布局 ----------------
-    def _build_layout(self) -> None:
-        root = QWidget()
-        v = QVBoxLayout(root)
-        v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(8)
+    def _set_demo_defaults(self) -> None:
+        """Demo 首屏的安全默认值，同时移除多余的键鼠命令参数。"""
+        state = self._controller.state
+        state["vcodec"] = ""
+        state["maxSize"] = "1920"
+        state["bitrate"] = "8"
+        state["maxFps"] = "60"
+        state["recFmt"] = "mp4"
+        state["expertMode"] = False
+        state["keyboard"] = ""
+        state["mouse"] = ""
 
-        self.title_bar = TitleBar(self)
-        v.addWidget(self.title_bar)
+    def _build_shell(self) -> None:
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(8, 8, 8, 8)
+        self._root_layout.setSpacing(0)
+        self.shell = QWidget()
+        self.shell.setObjectName("window_shell")
+        self.shell.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._shell_layout = QVBoxLayout(self.shell)
+        self._shell_layout.setContentsMargins(0, 0, 0, 0)
+        self._shell_layout.setSpacing(0)
+        self._root_layout.addWidget(self.shell)
 
-        # 错误顶部红条
-        self.status_banner = StatusBanner()
-        v.addWidget(self.status_banner)
+    def _build_title_bar(self) -> None:
+        self.title_bar = QWidget()
+        self.title_bar.setObjectName("title_bar")
+        self.title_bar.setFixedHeight(44)
+        layout = QHBoxLayout(self.title_bar)
+        layout.setContentsMargins(16, 0, 16, 0)
+        layout.setSpacing(9)
+        for color in ("#EF4444", "#F59E0B", "#34D399"):
+            dot = QLabel()
+            dot.setObjectName("dot")
+            dot.setFixedSize(11, 11)
+            dot.setStyleSheet(f"background:{color};")
+            layout.addWidget(dot)
+        title = QLabel("scrcpy-gui")
+        title.setObjectName("title_text")
+        layout.addWidget(title)
+        version = QLabel("v4.0 · 重构")
+        version.setObjectName("ver_text")
+        layout.addWidget(version)
+        layout.addStretch(1)
+        self.appearance_btn = QPushButton("外观")
+        self.appearance_btn.setObjectName("appearance_trigger")
+        self.appearance_btn.setFixedHeight(28)
+        self.appearance_btn.setAccessibleName("切换应用外观")
+        self.appearance_btn.clicked.connect(self._show_appearance_popup)
+        layout.addWidget(self.appearance_btn)
+        self.minimize_btn = QPushButton("−")
+        self.minimize_btn.setObjectName("title_btn")
+        self.minimize_btn.setFixedSize(32, 28)
+        self.minimize_btn.setToolTip("最小化")
+        self.minimize_btn.setAccessibleName("最小化窗口")
+        self.minimize_btn.clicked.connect(self.showMinimized)
+        layout.addWidget(self.minimize_btn)
+        self.maximize_btn = QPushButton("⤢")
+        self.maximize_btn.setObjectName("title_btn")
+        self.maximize_btn.setFixedSize(32, 28)
+        self.maximize_btn.setToolTip("最大化")
+        self.maximize_btn.setAccessibleName("最大化窗口")
+        self.maximize_btn.clicked.connect(self._toggle_maximized)
+        layout.addWidget(self.maximize_btn)
+        close = QPushButton("×")
+        close.setObjectName("title_btn")
+        close.setFixedSize(32, 28)
+        close.setToolTip("关闭")
+        close.setAccessibleName("关闭窗口")
+        close.clicked.connect(self.close)
+        layout.addWidget(close)
+        self._appearance_popup = AppearancePopover(self)
+        self._appearance_popup.appearanceSelected.connect(self._on_appearance_selected)
+        self._appearance_popup.setStyleSheet(build_qss(self._theme_tokens))
+        self._shell_layout.addWidget(self.title_bar)
 
-        # 轻量瞬时 Toast（wifiOpt 上升沿提示）
-        self.toast = Toast(self)
+    def _build_banner(self) -> None:
+        self.banner = StatusBanner(self.shell)
+        self._shell_layout.addWidget(self.banner)
 
-        # ---- 可切换主体：候选 B（左右分栏）/ 候选 A（上下 + 底部抽屉） ----
-        self._body = QWidget()
-        self._body_layout = QVBoxLayout(self._body)
-        self._body_layout.setContentsMargins(0, 0, 0, 0)
-        self._body_layout.setSpacing(0)
+    def _build_body(self) -> None:
+        body = QWidget()
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
 
-        # 候选 B：左列(设备栏+预设+分段+卡片) / 右列(命令+日志 常驻侧栏)
-        self._split_h = QWidget()
-        sh = QHBoxLayout(self._split_h)
-        sh.setContentsMargins(0, 0, 0, 0)
-        sh.setSpacing(10)
-        self._left_col = QWidget()
-        self._left_col_lay = QVBoxLayout(self._left_col)
-        self._left_col_lay.setContentsMargins(12, 4, 12, 4)
-        self._left_col_lay.setSpacing(8)
-        self._right_col = QWidget()
-        self._right_col_lay = QVBoxLayout(self._right_col)
-        self._right_col_lay.setContentsMargins(12, 4, 12, 4)
-        self._right_col_lay.setSpacing(8)
-        sh.addWidget(self._left_col, 1)
-        self._right_col.setFixedWidth(420)
-        sh.addWidget(self._right_col, 0)
+        left = QWidget()
+        left_layout = QVBoxLayout(left)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
 
-        # 候选 A：上(设备栏+预设+分段+卡片) / 下(底部抽屉：命令+日志，默认折叠)
-        self._split_v = QWidget()
-        sv = QVBoxLayout(self._split_v)
-        sv.setContentsMargins(0, 0, 0, 0)
-        sv.setSpacing(8)
-        self._top_col = QWidget()
-        self._top_col_lay = QVBoxLayout(self._top_col)
-        self._top_col_lay.setContentsMargins(12, 4, 12, 4)
-        self._top_col_lay.setSpacing(8)
-        self._drawer = CollapsibleDrawer()
-        sv.addWidget(self._top_col, 1)
-        sv.addWidget(self._drawer, 0)
+        header = QWidget()
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(16, 16, 16, 0)
+        header_layout.setSpacing(12)
+        self.device_bar = DeviceBar()
+        header_layout.addWidget(self.device_bar)
 
-        self._body_layout.addWidget(self._split_h)
-        self._body_layout.addWidget(self._split_v)
-        v.addWidget(self._body, 1)
-
-        # ---- 共享控件 ----
-        # 设备栏（垂直卡片，含 USB/无线分段、一键投屏、设备选择、条件字段）
-        self.device_bar = DeviceBar(self)
-
-        # 预设面板（左栏可见行，从旧状态栏移出）
+        toolbar = QHBoxLayout()
+        toolbar.setContentsMargins(0, 0, 0, 0)
+        toolbar.setSpacing(12)
         self.preset_panel = PresetPanel(self._controller)
-        self.preset_panel.presetChosen.connect(self._controller.load_preset)
+        toolbar.addWidget(self.preset_panel, 1)
+        self.expert_seg = self._build_expert_segment()
+        toolbar.addWidget(self.expert_seg)
+        header_layout.addLayout(toolbar)
+        left_layout.addWidget(header)
 
-        # 基础|专家 分段（无「模式」文字标签，固定尺寸不拉伸）
-        self.expert_seg = QWidget()
-        self.expert_seg.setObjectName("segmented")
-        self.expert_seg.setMaximumWidth(160)
-        self.expert_seg.setMinimumWidth(0)
-        es = QHBoxLayout(self.expert_seg)
-        es.setContentsMargins(3, 3, 3, 3)
-        es.setSpacing(3)
-        self.seg_basic = QPushButton("基础")
-        self.seg_basic.setObjectName("seg_item")
-        self.seg_basic.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.seg_basic.setMinimumWidth(0)
-        self.seg_basic.clicked.connect(lambda: self._set_expert_mode(False))
-        self.seg_expert = QPushButton("专家")
-        self.seg_expert.setObjectName("seg_item")
-        self.seg_expert.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.seg_expert.setMinimumWidth(0)
-        self.seg_expert.clicked.connect(lambda: self._set_expert_mode(True))
-        es.addWidget(self.seg_basic)
-        es.addWidget(self.seg_expert)
+        scroll = QScrollArea()
+        scroll.setObjectName("left_scroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content.setObjectName("scroll_content")
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(16, 12, 0, 16)
+        content_layout.setSpacing(12)
+        self._cards = build_all_cards(self._register_control, self._controller.state)
+        for card in self._cards.values():
+            content_layout.addWidget(card)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        scroll_holder = QWidget()
+        scroll_holder.setObjectName("left_scroll_holder")
+        scroll_holder_layout = QHBoxLayout(scroll_holder)
+        scroll_holder_layout.setContentsMargins(0, 0, 14, 0)
+        scroll_holder_layout.setSpacing(0)
+        scroll_holder_layout.addWidget(scroll)
+        left_layout.addWidget(scroll_holder, 1)
+        body_layout.addWidget(left, 1)
 
-        # 卡片滚动区（去 Tab，平铺卡片）
-        self._content = QWidget()
-        self._content_lay = QVBoxLayout(self._content)
-        self._content_lay.setContentsMargins(0, 0, 0, 0)
-        self._content_lay.setSpacing(12)
-        self.video_card = VideoTab()
-        self.record_card = RecordTab()
-        self.audio_card = AudioTab()
-        self.control_card = ControlTab()
-        self.window_card = WindowTab()
-        self.display_card = DisplayTab()
-        # 基础层卡片 / 专家层卡片
-        self._basic_cards = [self.video_card, self.record_card]
-        self._expert_cards = [
-            self.audio_card, self.control_card,
-            self.window_card, self.display_card,
-        ]
-        for card in self._basic_cards + self._expert_cards:
-            self._content_lay.addWidget(card)
-        self._content_lay.addStretch(1)
-        self.content_scroll = QScrollArea()
-        self.content_scroll.setObjectName("content_scroll")
-        self.content_scroll.setWidgetResizable(True)
-        self.content_scroll.setWidget(self._content)
-        self._tabs = self._basic_cards + self._expert_cards
-
-        # 命令预览 + 实时日志（右栏常驻 / 抽屉）
         self.command_panel = CommandPanel()
-        self.log_panel = LogPanel()
+        self.command_panel.set_theme_tokens(self._theme_tokens)
+        self.command_panel.setFixedWidth(400)
+        body_layout.addWidget(self.command_panel)
+        self._shell_layout.addWidget(body, 1)
 
-        self.setCentralWidget(root)
-        self._build_status()
+    def _build_expert_segment(self) -> QWidget:
+        segment = QWidget()
+        segment.setObjectName("seg_wrap")
+        segment.setFixedHeight(38)
+        layout = QHBoxLayout(segment)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(0)
+        self.segBasic = QPushButton("基础")
+        self.segExpert = QPushButton("专家")
+        for button in (self.segBasic, self.segExpert):
+            button.setObjectName("seg_item")
+            button.setCheckable(True)
+            button.setFixedSize(60, 32)
+        self.segBasic.setChecked(True)
+        self.segBasic.clicked.connect(lambda: self._on_expert(False))
+        self.segExpert.clicked.connect(lambda: self._on_expert(True))
+        layout.addWidget(self.segBasic)
+        layout.addWidget(self.segExpert)
+        return segment
 
-    def _build_status(self) -> None:
-        self.statusbar = QStatusBar()
-        self.setStatusBar(self.statusbar)
-
-        live = QWidget()
-        lh = QHBoxLayout(live)
-        lh.setContentsMargins(8, 0, 8, 0)
-        lh.setSpacing(8)
+    def _build_status_bar(self) -> None:
+        bar = QWidget()
+        bar.setObjectName("statusbar")
+        bar.setFixedHeight(48)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(20, 0, 20, 0)
+        layout.setSpacing(12)
         self.run_dot = QLabel("●")
-        self.run_dot.setStyleSheet(f"color:{COLOR_TEXT_DIM};")
-        lh.addWidget(self.run_dot)
-        self.status_label = QLabel("已停止")
-        self.status_label.setStyleSheet(f"color:{COLOR_TEXT_DIM};")
-        lh.addWidget(self.status_label)
-        self.statusbar.addPermanentWidget(live)
-
-        ctrl = QWidget()
-        ch = QHBoxLayout(ctrl)
-        ch.setContentsMargins(8, 0, 8, 0)
-        ch.setSpacing(8)
+        self.run_dot.setObjectName("run_dot")
+        self.run_label = QLabel("已停止")
+        self.run_label.setObjectName("run_label")
+        layout.addWidget(self.run_dot)
+        layout.addWidget(self.run_label)
+        layout.addStretch(1)
         self.stop_btn = QPushButton("停止 ■")
         self.stop_btn.setObjectName("stop_btn")
+        self.stop_btn.setFixedSize(84, 34)
         self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(lambda: self._controller.stop())
-        ch.addWidget(self.stop_btn)
+        self.stop_btn.clicked.connect(self._controller.stop)
         self.launch_btn = QPushButton("启动 ▶")
         self.launch_btn.setObjectName("launch_btn")
+        self.launch_btn.setFixedSize(84, 34)
         self.launch_btn.clicked.connect(self._on_launch)
-        ch.addWidget(self.launch_btn)
-        self.statusbar.addPermanentWidget(ctrl)
+        layout.addWidget(self.stop_btn)
+        layout.addWidget(self.launch_btn)
+        self._shell_layout.addWidget(bar)
 
-    # ---------------- 布局模式切换（候选 B / 候选 A） ----------------
-    def _mode_for_width(self, width: int) -> str:
-        """依据宽度返回布局模式：≥断点为候选 B（左右分栏），否则候选 A（上下+抽屉）。"""
-        return "B" if width >= LAYOUT_BREAKPOINT_PX else "A"
+    def _build_toast(self) -> None:
+        self.toast = Toast(self.shell)
 
-    def _apply_layout_mode(self, mode: str) -> None:
-        """在候选 B（左右分栏）与候选 A（上下+抽屉）之间切换，迁移共享控件到宿主。"""
-        if mode == self._current_mode:
-            return
-        if mode == "B":
-            self._reparent(self.device_bar, self._left_col_lay)
-            self._reparent(self.preset_panel, self._left_col_lay)
-            self._reparent(self.expert_seg, self._left_col_lay)
-            self._reparent(self.content_scroll, self._left_col_lay)
-            self._reparent(self.command_panel, self._right_col_lay)
-            self._reparent(self.log_panel, self._right_col_lay)
-            self._split_h.setVisible(True)
-            self._split_v.setVisible(False)
-        else:
-            self._reparent(self.device_bar, self._top_col_lay)
-            self._reparent(self.preset_panel, self._top_col_lay)
-            self._reparent(self.expert_seg, self._top_col_lay)
-            self._reparent(self.content_scroll, self._top_col_lay)
-            self._reparent(self.command_panel, self._drawer.body_layout)
-            self._reparent(self.log_panel, self._drawer.body_layout)
-            self._split_h.setVisible(False)
-            self._split_v.setVisible(True)
-            self._drawer.collapse()
-        self._current_mode = mode
+    def _wire_controller(self) -> None:
+        controller = self._controller
+        controller.commandChanged.connect(self.command_panel.set_command)
+        controller.logLine.connect(self.command_panel.log.append_line)
+        controller.runStateChanged.connect(self._on_run_state)
+        controller.errorOccurred.connect(self._on_error)
+        controller.statusMessage.connect(self.toast.show_message)
+        controller.devicesChanged.connect(self._on_devices)
+        controller.stateChanged.connect(self._on_state_changed)
 
-    def _reparent(self, widget: QWidget, host_layout: QLayout) -> None:
-        """把共享控件迁移到新宿主布局（保留内部文本/滚动），优先用面板的 transfer_to。"""
-        parent = host_layout.parentWidget()
-        transfer = getattr(widget, "transfer_to", None)
-        if callable(transfer):
-            transfer(parent)
-        else:
-            widget.setParent(parent)
-        host_layout.addWidget(widget)
-
-    # ---------------- 信号接线（controller -> 视图） ----------------
-    def _wire_signals(self) -> None:
-        c = self._controller
-        c.commandChanged.connect(self.command_panel.set_command)
-        c.logLine.connect(self.log_panel.append_line)
-        c.connStateChanged.connect(self._on_conn_state)
-        c.runStateChanged.connect(self._on_run_state)
-        c.devicesChanged.connect(self._on_devices)
-        c.errorOccurred.connect(self._on_error)
-        self.status_banner.logRequested.connect(self.log_panel.setFocus)
-        c.stateChanged.connect(self._on_state)
-        c.statusMessage.connect(self.statusbar.showMessage)
-
-    # ---------------- 事件转发（视图 -> controller） ----------------
     def _wire_controls(self) -> None:
-        c = self._controller
-        # DeviceBar 通用值变更（connMode / tcpip / wifiOpt）
-        self.device_bar.valueChanged.connect(
-            lambda k, val: c.set_value(k, val)
-        )
-        self.device_bar.deviceSelected.connect(
-            lambda serial: c.set_value("device", serial)
-        )
-        self.device_bar.connectClicked.connect(c.connect_wireless)
-        self.device_bar.autoWirelessClicked.connect(c.auto_connect_wireless)
-        self.device_bar.refreshClicked.connect(c.refresh_devices)
-        for tab in self._tabs:
-            tab.valueChanged.connect(c.set_value)
-        self.device_bar.ip_line.textChanged.connect(
-            lambda t: c.set_value("ip", t.strip())
-        )
-        self.device_bar.port_spin.valueChanged[int].connect(
-            lambda v: c.set_value("port", v)
-        )
+        from PyQt6.QtWidgets import QCheckBox, QComboBox, QLineEdit
 
-    # ---------------- 信号槽 ----------------
-    def _on_conn_state(self, serial, state, msg) -> None:
-        self.device_bar.set_conn_state(state)
-        if msg:
-            self.statusbar.showMessage(msg)
+        for key, widget in self._controls.items():
+            if isinstance(widget, QCheckBox):
+                widget.toggled.connect(lambda _checked=False, k=key, w=widget: self._on_control_changed(k, w))
+            elif isinstance(widget, QComboBox):
+                widget.currentIndexChanged.connect(lambda _index=0, k=key, w=widget: self._on_control_changed(k, w))
+            elif isinstance(widget, QLineEdit):
+                widget.textChanged.connect(lambda _text="", k=key, w=widget: self._on_control_changed(k, w))
 
-    def _apply_run_ui(self, running: bool) -> None:
-        """运行态 UI 单一事实来源：集中切换「停止/启动」按钮与设备栏运行约束。
+        device = self.device_bar
+        device.connModeChanged.connect(lambda mode: self._controller.set_value("connMode", mode))
+        device.deviceChanged.connect(lambda serial: self._controller.set_value("device", serial))
+        device.ipChanged.connect(lambda ip: self._controller.set_value("ip", ip))
+        device.portChanged.connect(lambda port: self._controller.set_value("port", port))
+        device.wifiOptChanged.connect(self._on_wifi_opt)
+        device.refreshRequested.connect(self._controller.refresh_devices)
+        device.connectWirelessRequested.connect(self._controller.connect_wireless)
+        device.autoWirelessRequested.connect(self._controller.auto_connect_wireless)
+        self.preset_panel.presetChosen.connect(self._on_preset_chosen)
+        self.preset_panel.manageRequested.connect(self._open_manage)
+        self.preset_panel.set_presets(self._controller.presets.list())
 
-        所有「投屏运行时哪些控件启用/禁用」的绑定集中于此，新增运行态控件只改这一处，
-        避免散落遗漏（B3 同类缺陷的根因）。
-        """
+    def _register_control(self, key: str, widget: QWidget) -> None:
+        self._controls[key] = widget
+
+    def _init_command(self) -> None:
+        self.command_panel.set_command(self._controller._build_command_preview())
+
+    def _on_control_changed(self, key: str, widget: QWidget) -> None:
+        if self._refilling:
+            return
+        self._controller.set_value(key, read_value(widget))
+        self.preset_panel.set_current("")
+
+    def _on_wifi_opt(self, checked: bool) -> None:
+        self._controller.set_value("wifiOpt", checked)
+        if checked:
+            self._controller.set_value("bitrate", "2")
+            self._controller.set_value("maxSize", "800")
+            write_value(self._controls.get("bitrate"), "2")
+            write_value(self._controls.get("maxSize"), "800")
+            self.toast.show_message("无线优化已覆盖手动码率/分辨率")
+            self.command_panel.log.append_line("[无线优化] 已覆盖手动参数：-b 2M -m 800")
+
+    def _on_preset_chosen(self, name: str) -> None:
+        if name:
+            self._controller.load_preset(name)
+            self.command_panel.log.append_line(f"[预设] 已加载：{name}")
+            self.toast.show_message("已应用预设")
+
+    def _on_expert(self, enabled: bool) -> None:
+        self.segBasic.setChecked(not enabled)
+        self.segExpert.setChecked(enabled)
+        self._controller.set_value("expertMode", enabled)
+        self._apply_expert(enabled)
+
+    def _apply_expert(self, enabled: bool) -> None:
+        for card in self._cards.values():
+            card.setVisible(card.kind == "basic" or enabled)
+
+    def _on_launch(self) -> None:
+        state = self._controller.state
+        if state.get("connMode") == "wifi" and not state.get("ip"):
+            self.banner.show_error("请填写无线 IP", "无线模式需先填写 IP 后启动")
+            return
+        if state.get("connMode") == "usb" and not state.get("device"):
+            self.banner.show_error("USB 模式请先选择设备", "未选择设备无法启动")
+            return
+        self.banner.clear()
+        self.command_panel.log.append_line("[启动] 构建命令并拉起 scrcpy …")
+        self.command_panel.log.append_line(f"[命令] {self._controller._build_command_preview()}")
+        self._controller.launch()
+
+    def _on_run_state(self, running: bool, fps: str, bitrate: str) -> None:
         self.stop_btn.setEnabled(running)
         self.launch_btn.setEnabled(not running)
         self.device_bar.set_running(running)
+        bar = self.findChild(QWidget, "statusbar")
+        if bar is not None:
+            bar.setProperty("running", "true" if running else "false")
+            bar.style().unpolish(bar)
+            bar.style().polish(bar)
+        self.run_label.setText(f"运行中 · {fps} fps · {bitrate} Mbps" if running and (fps or bitrate) else "运行中" if running else "已停止")
 
-    def _on_run_state(self, running, fps, br) -> None:
-        if running:
-            self.run_dot.setStyleSheet(f"color:{COLOR_ACCENT};")
-            parts = ["运行中"]
-            if fps:
-                parts.append(f"{fps} fps")
-            if br:
-                parts.append(f"{br} Mbps")
-            self.status_label.setText(" · ".join(parts))
-            self.status_label.setStyleSheet(f"color:{COLOR_ACCENT};")
-            # 运行态：统一切换「停止/启动」按钮与设备栏运行约束
-            self._apply_run_ui(True)
+    def _on_error(self, title: str, detail: str) -> None:
+        self.banner.show_error(title, detail)
+        self.command_panel.log.append_line(f"[错误] {title}：{detail}")
+
+    def _on_devices(self, devices, error: str) -> None:
+        if error:
+            self.command_panel.log.append_line(f"[设备] {error}")
+            self.toast.show_message(error)
+        self.device_bar.set_devices(devices or [])
+        self.command_panel.log.append_line(f"[设备] 发现 {len(devices or [])} 台设备")
+
+    def _on_state_changed(self, state: dict) -> None:
+        self._refilling = True
+        try:
+            for key, widget in self._controls.items():
+                write_value(widget, state.get(key))
+            self.device_bar.set_conn_mode(state.get("connMode", "usb"))
+            self.device_bar.set_ip(state.get("ip", ""))
+            self.device_bar.set_port(state.get("port", ""))
+            self.device_bar.set_wifi_opt(state.get("wifiOpt", False))
+            self.preset_panel.set_current(state.get("preset_name", ""))
+            self.segBasic.setChecked(not bool(state.get("expertMode", False)))
+            self.segExpert.setChecked(bool(state.get("expertMode", False)))
+            self._apply_expert(bool(state.get("expertMode", False)))
+        finally:
+            self._refilling = False
+
+    def _show_appearance_popup(self) -> None:
+        if self._appearance_popup is not None:
+            self._appearance_popup.show_for(self.appearance_btn, self._appearance)
+
+    def _on_appearance_selected(self, theme: str, custom_bg: object) -> None:
+        appearance = Appearance(theme=theme, custom_bg=str(custom_bg) if custom_bg else None)
+        self._apply_appearance(appearance)
+        if not self._appearance_store.save(appearance):
+            self.toast.show_message("外观已应用，但无法保存设置")
+        if self._appearance_popup is not None:
+            self._appearance_popup.hide()
+
+    def _apply_appearance(self, appearance: Appearance) -> None:
+        self._appearance = appearance
+        self._theme_tokens = tokens_for(appearance)
+        qss = build_qss(self._theme_tokens)
+        self.setStyleSheet(qss)
+        self.command_panel.set_theme_tokens(self._theme_tokens)
+        if self._appearance_popup is not None:
+            self._appearance_popup.setStyleSheet(qss)
+            self._appearance_popup.set_current(appearance)
+
+    def _open_manage(self) -> None:
+        dialog = PresetManageDialog(self._controller, self)
+        dialog.presetsChanged.connect(lambda: self.preset_panel.set_presets(self._controller.presets.list()))
+        dialog.exec()
+
+    def _toggle_maximized(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
         else:
-            self.run_dot.setStyleSheet(f"color:{COLOR_TEXT_DIM};")
-            self.status_label.setText("已停止")
-            self.status_label.setStyleSheet(f"color:{COLOR_TEXT_DIM};")
-            # 停止态：恢复「停止/启动」按钮与设备栏可用
-            self._apply_run_ui(False)
+            self.showMaximized()
 
-    def _on_devices(self, devices, err) -> None:
-        self.device_bar.set_devices(devices, err)
-        if err:
-            self.statusbar.showMessage(f"设备刷新失败：{err}")
-        else:
-            self.statusbar.showMessage(f"发现 {len(devices)} 台设备")
+    def _sync_window_chrome(self) -> None:
+        """根据窗口状态调整外层留白，避免最大化后仍保留悬浮外框。"""
+        maximized = self.isMaximized()
+        margin = 0 if maximized else 8
+        self._root_layout.setContentsMargins(margin, margin, margin, margin)
+        state = "true" if maximized else "false"
+        self.setProperty("maximized", state)
+        self.shell.setProperty("maximized", state)
+        self.maximize_btn.setText("❐" if maximized else "⤢")
+        self.maximize_btn.setToolTip("还原窗口" if maximized else "最大化")
+        self.maximize_btn.setAccessibleName("还原窗口" if maximized else "最大化窗口")
+        for widget in (self, self.shell, self.title_bar):
+            widget.style().unpolish(widget)
+            widget.style().polish(widget)
 
-    def _on_error(self, title, detail) -> None:
-        self.log_panel.append_line(f"✖ {title}: {detail}")
-        self.statusbar.showMessage(f"{title}：{detail}")
-        self.status_banner.show_error(title, detail)
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.WindowStateChange:
+            self._sync_window_chrome()
 
-    def _on_state(self, state) -> None:
-        prev = self._prev_wifi_opt
-        wifi_opt = bool(state.get("wifiOpt", False))
-        self._prev_wifi_opt = wifi_opt
-        for tab in self._tabs:
-            tab.apply_state(state)
-            tab.set_expert_mode(state.get(EXPERT_KEY, False))
-        self._apply_seg(state.get(EXPERT_KEY, False))
-        self._sync_device_bar(state)
-        self.device_bar.set_conn_mode(state.get("connMode", "usb"))
-        # 无线优化开启时禁用预设下拉（不可选预设），关闭后恢复
-        self.preset_panel.set_preset_selectable(not wifi_opt)
-        # wifiOpt 上升沿（False->True）弹 Toast 提示覆盖手动参数
-        if wifi_opt and not prev:
-            self.toast.show("无线优化已覆盖手动码率/分辨率")
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and event.position().y() <= 64:
+            self._drag_offset = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            event.accept()
 
-    def _sync_device_bar(self, state) -> None:
-        serial = state.get("device", "")
-        idx = self.device_bar.device_combo.findData(serial)
-        if idx >= 0:
-            self.device_bar.device_combo.setCurrentIndex(idx)
-        ip = state.get("ip")
-        if ip not in (None, ""):
-            self.device_bar.ip_line.setText(str(ip))
-        port = state.get("port")
-        if port not in (None, ""):
-            try:
-                self.device_bar.port_spin.setValue(int(port))
-            except (TypeError, ValueError):
-                pass
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
 
-    # ---------------- 基础/专家 分层 ----------------
-    def _set_expert_mode(self, on: bool) -> None:
-        """基础/专家分段切换：写 expertMode 状态 + 同步分段视觉 + 卡片显隐。"""
-        on = bool(on)
-        self._controller.set_value(EXPERT_KEY, on)
-        self._apply_seg(on)
-        # 基础层卡片仅在基础模式可见；专家层卡片仅在专家模式可见
-        for card in self._basic_cards:
-            card.setVisible(not on)
-        for card in self._expert_cards:
-            card.setVisible(on)
-        for tab in self._tabs:
-            tab.apply_state(self._controller.state)
-            tab.set_expert_mode(on)
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        event.accept()
 
-    def _apply_seg(self, on: bool) -> None:
-        """刷新基础/专家分段按钮的 active 态并重绘。"""
-        self.seg_basic.setProperty("active", "true" if not on else "false")
-        self.seg_expert.setProperty("active", "true" if on else "false")
-        for b in (self.seg_basic, self.seg_expert):
-            b.style().unpolish(b)
-            b.style().polish(b)
-
-    # ---------------- 启动前内联校验 ----------------
-    def _on_launch(self) -> None:
-        """启动前内联校验：任一校验控件非法则拦截，否则委托 controller.launch()。"""
-        c = self._controller
-        if c.state.get("connMode") == "wifi" and not self.device_bar.ip_line.text().strip():
-            self.device_bar.ip_line.set_error("请填写无线 IP 后启动")
-            self.device_bar.ip_line.setFocus()
-            self.statusbar.showMessage("参数校验未通过：未填写无线 IP")
-            return
-        if c.state.get("connMode") == "usb" and not (self.device_bar.device_combo.currentData() or ""):
-            self.statusbar.showMessage("参数校验未通过：USB 模式请先选择设备")
-            self.device_bar.device_combo.setFocus()
-            return
-        validators = []
-        for tab in self._tabs:
-            validators.extend(tab.collect_validators())
-        validators.append(self.device_bar.ip_line)  # IP 格式校验
-        for v in validators:
-            if not v.is_valid():
-                try:
-                    v.setFocus()
-                except Exception:  # noqa: BLE001
-                    pass
-                self.statusbar.showMessage("参数校验未通过：请修正标红的参数")
-                return
-        c.launch()
-
-    # ---------------- resize 去抖 ----------------
-    def resizeEvent(self, event) -> None:
-        """窗口尺寸变化：启动 120ms 去抖定时器，到期才切换布局（避免拖动抖动）。"""
-        super().resizeEvent(event)
-        timer = getattr(self, "_resize_timer", None)
-        if timer is not None:
-            timer.start(120)
-
-    def _on_debounced_resize(self) -> None:
-        """去抖到期：依据当前宽度切换候选 B / 候选 A。"""
-        self._apply_layout_mode(self._mode_for_width(self.width()))
-
-    # ---------------- 关闭 ----------------
     def closeEvent(self, event) -> None:
         self._controller.shutdown()
-        super().closeEvent(event)
+        event.accept()
+
+
+def main() -> None:
+    import sys
+
+    app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    app.setApplicationName("scrcpy-gui")
+    window = MainWindow(AppController())
+    window.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

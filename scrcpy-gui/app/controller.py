@@ -259,7 +259,14 @@ class AppController(ControllerSignals):
         self.stateChanged.emit(self.state)
         self.commandChanged.emit(self._build_command_preview())
 
-    def save_preset(self, name: str, include_keys=None, description: str = "") -> None:
+    def save_preset(
+        self,
+        name: str,
+        include_keys=None,
+        description: str = "",
+        *,
+        overwrite: bool = True,
+    ) -> None:
         """保存当前 state 的指定字段为预设（默认全部可入预设键）。
 
         ``include_keys`` 为本次要纳入的键集合（即「设置」勾选结果）；
@@ -271,7 +278,7 @@ class AppController(ControllerSignals):
             for k in include
             if is_presettable(k) and k in self.state
         }
-        self.presets.save(name, params, description)
+        self.presets.save(name, params, description, overwrite=overwrite)
 
     def update_preset(self, name: str, include_keys, description: str = "", from_current: bool = False) -> None:
         """编辑既有预设。
@@ -283,12 +290,12 @@ class AppController(ControllerSignals):
           （= 把当前界面配置存回预设），由对话框「用界面更新」按钮显式触发。
         """
         if from_current:
-            self.save_preset(name, include_keys, description)
+            self.save_preset(name, include_keys, description, overwrite=True)
             return
         rec = self.presets.load(name)
         orig = (rec or {}).get("params", {}) if rec is not None else {}
         params = {k: orig[k] for k in include_keys if k in orig and is_presettable(k)}
-        self.presets.save(name, params, description)
+        self.presets.save(name, params, description, overwrite=True)
 
     def rename_preset(self, old: str, new: str) -> None:
         """重命名预设；若当前活动预设命中，同步迁移 ``state["preset_name"]``。"""

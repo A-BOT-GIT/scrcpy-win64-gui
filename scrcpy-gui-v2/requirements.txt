@@ -1,3 +1,0 @@
-# scrcpy-gui 运行时与开发依赖
-PyQt6>=6.6.0
-pytest>=8.0

@@ -53,11 +53,22 @@ def _run(args, timeout=20):
 
 
 def list_devices():
-    """返回 (设备列表, 错误信息)。设备列表项为 (serial, status, info)。"""
+    """返回 (设备列表, 错误信息)。设备列表项为 (serial, status, info)。
+
+    status 取值：``device``（已授权可用）/ ``unauthorized``（已连接但未在手机上
+    授权 USB 调试）/ ``offline``（连接异常）。
+
+    旧实现只收 ``device`` 行，导致手机第一次插上、用户还没点「允许」时 adb 报
+    ``unauthorized``，被静默丢弃——用户看到下拉永远空、毫无提示，误以为程序识别
+    不到设备。现改为：``unauthorized``/``offline`` 设备也返回，并带明确 err 提示，
+    由 UI 在日志/状态栏告知用户去手机上授权或重插 USB。
+    """
     code, out, err = _run(["devices", "-l"])
     devices = []
     if code != 0:
         return devices, err.strip() or "adb 执行失败"
+    n_unauth = 0
+    n_offline = 0
     for line in out.splitlines()[1:]:
         line = line.strip()
         if not line:
@@ -68,7 +79,18 @@ def list_devices():
         info = " ".join(parts[2:]) if len(parts) > 2 else ""
         if status == "device":
             devices.append((serial, status, info))
-    return devices, ""
+        elif status == "unauthorized":
+            n_unauth += 1
+            devices.append((serial, status, info))
+        elif status == "offline":
+            n_offline += 1
+            devices.append((serial, status, info))
+    msg = ""
+    if n_unauth:
+        msg = f"发现 {n_unauth} 台设备但未授权 USB 调试，请在手机上点击「允许」"
+    elif n_offline:
+        msg = f"发现 {n_offline} 台离线设备，请重新插拔 USB 线或检查驱动"
+    return devices, msg
 
 
 def tcpip(port=5555, serial=None):

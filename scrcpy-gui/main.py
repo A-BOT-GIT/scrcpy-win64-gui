@@ -1,10 +1,9 @@
-"""scrcpy GUI 本地启动器入口。
+"""scrcpy-gui 入口。
 
-运行：
-    cd scrcpy-gui
-    python main.py
-（需先安装依赖：pip install -r requirements.txt）
+运行：在 scrcpy-gui/ 目录下 `python main.py`
 """
+from __future__ import annotations
+
 import sys
 
 from PyQt6.QtWidgets import QApplication
@@ -13,15 +12,20 @@ from app.controller import AppController
 from ui.main_window import MainWindow
 
 
-def main():
+def main() -> int:
     app = QApplication(sys.argv)
-    app.setApplicationName("scrcpy GUI")
-    # T4 起：AppController 持有全部逻辑，MainWindow 仅作薄壳视图
+    app.setStyle("Fusion")
+    app.setApplicationName("scrcpy-gui")
     controller = AppController()
     win = MainWindow(controller)
-    win.show()
-    sys.exit(app.exec())
+    try:
+        win.show()
+        return app.exec()
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        controller.shutdown()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

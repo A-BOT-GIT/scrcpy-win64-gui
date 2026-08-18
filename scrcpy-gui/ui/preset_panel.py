@@ -1,422 +1,545 @@
-"""预设面板（T5）：用下拉框 + 管理对话框替换临时的 QInputDialog 预设按钮。
-
-硬约束：本面板绝不触碰底层数据访问、进程拉起或子进程调用，所有预设 IO 一律委托
-给 AppController 的槽（save_preset / load_preset / rename_preset / delete_preset）
-或 controller.presets（PresetManager）。颜色只走 ``ui.theme`` 的 COLOR_* token，无裸 hex。
-"""
+"""预设选择、管理和编辑界面。"""
+from __future__ import annotations
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
-    QGridLayout,
-    QGroupBox,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from app.controller import AppController
-from core.presets import PRESETTABLE_GROUPS, PRESETTABLE_ENV_KEYS, default_include_keys
-from ui.theme import COLOR_TEXT_DIM, THEME_QSS
+from core.presets import PRESETTABLE_KEYS, default_include_keys, sanitize_name
+from ui.fields import make_checkbox, make_combo, make_line, read_value, write_value
 
-# key → 中文显示名（仅用于管理对话框复选框标签；IO 层仍用原始英文 key）
-_KEY_LABELS: dict[str, str] = {
-    # 画质
-    "vcodec": "视频编码", "maxSize": "最大分辨率", "bitrate": "码率",
-    "maxFps": "最高帧率", "crop": "裁剪区域", "capOri": "采集方向",
-    "noVideo": "禁用视频",
-    # 音频
-    "audio": "启用音频", "noAudioPlay": "禁用音频播放", "acodec": "音频编码",
-    "abitrate": "音频码率", "abuffer": "音频缓冲",
-    # 控制
-    "control": "启用控制", "otg": "OTG 模式", "keyboard": "键盘映射",
-    "mouse": "鼠标映射", "gamepad": "手柄映射", "showTouches": "显示触控点",
-    "turnOff": "投屏后关屏", "stayAwake": "保持唤醒", "powerOff": "断开时恢复电源",
-    # 录制
-    "record": "自动录制", "recPath": "录制路径", "recFmt": "录制格式",
-    # 窗口
-    "fullscreen": "全屏", "ontop": "置顶", "borderless": "无边框",
-    "noWindow": "无窗口", "noSaver": "禁用屏保", "winTitle": "窗口标题",
-    "renderFit": "渲染适配", "winX": "窗口 X", "winY": "窗口 Y",
-    "winW": "窗口宽度", "winH": "窗口高度",
-    # 副屏
-    "displayId": "副屏编号",
+
+_GROUP_FIELDS = {
+    "video": {
+        "label": "视频",
+        "keys": ["vcodec", "maxSize", "bitrate", "maxFps", "crop", "capOri", "noVideo"],
+    },
+    "audio": {
+        "label": "音频",
+        "keys": ["audio", "noAudioPlay", "acodec", "abitrate", "abuffer"],
+    },
+    "control": {
+        "label": "控制",
+        "keys": ["control", "otg", "keyboard", "mouse", "gamepad", "showTouches", "turnOff", "stayAwake", "powerOff"],
+    },
+    "record": {
+        "label": "录制",
+        "keys": ["record", "recPath", "recFmt"],
+    },
+    "window": {
+        "label": "窗口",
+        "keys": ["fullscreen", "ontop", "borderless", "noWindow", "noSaver", "winTitle", "renderFit", "winX", "winY", "winW", "winH"],
+    },
+    "display": {"label": "副屏", "keys": ["displayId"]},
 }
 
+_FIELD_SPEC = {
+    "vcodec": ("视频编解码器", "combo", [("默认 (H.264)", ""), ("H.265", "h265"), ("AV1", "av1")]),
+    "maxSize": ("最大尺寸", "combo", [("1080p", "1920"), ("720p", "1280"), ("不限制", "")]),
+    "bitrate": ("码率 Mbps", "combo", [("默认 (8M)", "8"), ("4 Mbps", "4"), ("2 Mbps", "2"), ("1 Mbps", "1")]),
+    "maxFps": ("帧率上限", "combo", [("60 fps", "60"), ("30 fps", "30"), ("不限制", "")]),
+    "crop": ("裁剪", "line", None),
+    "capOri": ("捕获方向", "combo", [("不锁定", ""), ("竖屏", "@0"), ("横屏 90°", "@90"), ("横屏 180°", "@180"), ("横屏 270°", "@270")]),
+    "noVideo": ("关闭视频（仅音频）", "check", None),
+    "audio": ("转发音频", "check", None),
+    "noAudioPlay": ("不播放音频", "check", None),
+    "acodec": ("音频编解码器", "combo", [("默认 (opus)", ""), ("AAC", "aac"), ("FLAC", "flac")]),
+    "abitrate": ("音频码率 kbps", "line", None),
+    "abuffer": ("缓冲 ms", "line", None),
+    "control": ("启用控制", "check", None),
+    "otg": ("OTG 模式", "check", None),
+    "keyboard": ("键盘模拟", "combo", [("SDK（默认）", ""), ("UHID", "uhid")]),
+    "mouse": ("鼠标模拟", "combo", [("SDK（默认）", ""), ("UHID", "uhid")]),
+    "gamepad": ("游戏手柄", "check", None),
+    "showTouches": ("显示触摸点", "check", None),
+    "turnOff": ("关闭设备屏幕", "check", None),
+    "stayAwake": ("保持唤醒", "check", None),
+    "powerOff": ("关闭时关机", "check", None),
+    "record": ("启用录制", "check", None),
+    "recPath": ("输出文件", "line", None),
+    "recFmt": ("录制格式", "combo", [("MP4", "mp4"), ("MKV", "mkv")]),
+    "fullscreen": ("启动即全屏", "check", None),
+    "ontop": ("窗口置顶", "check", None),
+    "borderless": ("无边框", "check", None),
+    "noWindow": ("无窗口", "check", None),
+    "noSaver": ("禁用屏保", "check", None),
+    "winTitle": ("窗口标题", "line", None),
+    "renderFit": ("渲染适配", "combo", [("letterbox", ""), ("stretched", "stretched"), ("unscaled", "unscaled")]),
+    "winX": ("窗口 X", "line", None),
+    "winY": ("窗口 Y", "line", None),
+    "winW": ("窗口宽", "line", None),
+    "winH": ("窗口高", "line", None),
+    "displayId": ("显示 ID", "line", None),
+}
 
-_BLANK_LABEL = "（无预设）"
+_GROUP_ORDER = ["video", "audio", "control", "record", "window", "display"]
 
 
 class PresetPanel(QWidget):
-    """预设下拉 + 管理按钮的组合面板（T5）。
+    presetChosen = pyqtSignal(str)
+    manageRequested = pyqtSignal()
 
-    选中下拉项时发射 ``presetChosen(str)``（预设名）；MainWindow 将其接到
-    ``controller.load_preset``。所有写入（新增/删除/改名/复制/编辑）经「管理」对话框
-    走 controller 表面，绝不直接读写底层。
-    """
-
-    presetChosen = pyqtSignal(str)        # 选中了某个预设名
-    manageRequested = pyqtSignal()        # 点击「管理」
-
-    def __init__(self, controller: "AppController", parent: QWidget | None = None) -> None:
+    def __init__(self, controller: AppController, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._controller = controller
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        label = QLabel("预设")
+        label.setObjectName("preset_label")
+        lay.addWidget(label)
+        self.combo = QComboBox()
+        self.combo.setAccessibleName("选择预设")
+        self.combo.addItem("（无 / 自定义）", "")
+        self.combo.currentIndexChanged.connect(lambda _: self.presetChosen.emit(self.combo.currentData() or ""))
+        lay.addWidget(self.combo, 1)
+        self.manageBtn = QPushButton("管理")
+        self.manageBtn.setObjectName("btn_secondary")
+        self.manageBtn.setFixedSize(56, 32)
+        self.manageBtn.setAccessibleName("管理预设")
+        self.manageBtn.clicked.connect(self.manageRequested.emit)
+        lay.addWidget(self.manageBtn)
 
-        self._label = QLabel("预设", self)
-        self._label.setStyleSheet(f"color:{COLOR_TEXT_DIM};")
-
-        self._combo = QComboBox(self)
-        self._combo.setEditable(False)
-        self._combo.setMinimumWidth(140)
-
-        self._manage_btn = QPushButton("管理", self)
-        self._manage_btn.clicked.connect(self._open_manage)
-
-        h = QHBoxLayout(self)
-        h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(6)
-        h.addWidget(self._label)
-        h.addWidget(self._combo, 1)
-        h.addWidget(self._manage_btn)
-
-        # 选中变化 -> 发射 presetChosen（空白占位项不发射）
-        self._combo.currentIndexChanged[int].connect(self._on_index_changed)
-
-        # 初始回填 + 跟踪已加载预设（set_current 内部 blockSignals，避免回灌 load_preset）
-        self.set_presets(controller.presets.list())
-        self.set_current(controller.state.get("preset_name"))
-        controller.stateChanged.connect(
-            lambda state: self.set_current(state.get("preset_name"))
-        )
-
-    # ---------------- 公开 API ----------------
     def set_presets(self, names: list[str]) -> None:
-        """重建下拉：首项为「无预设」占位，其余为真实预设名（data=name）。"""
-        self._combo.blockSignals(True)
-        self._combo.clear()
-        self._combo.addItem(_BLANK_LABEL, "")
-        for n in names:
-            if n:
-                self._combo.addItem(n, n)
-        self._combo.blockSignals(False)
+        cur = self.combo.currentData() or ""
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.addItem("（无 / 自定义）", "")
+        for name in names:
+            self.combo.addItem(name, name)
+        idx = self.combo.findData(cur)
+        self.combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.combo.blockSignals(False)
 
     def set_current(self, name: str) -> None:
-        """把下拉定位到 data == name 的项；name 为空（含已删活动预设）时回到空白项。"""
-        self._combo.blockSignals(True)
-        if not name:
-            self._combo.setCurrentIndex(0)
-        else:
-            idx = self._combo.findData(name)
-            if idx >= 0:
-                self._combo.setCurrentIndex(idx)
-        self._combo.blockSignals(False)
+        idx = self.combo.findData(name or "")
+        self.combo.setCurrentIndex(idx if idx >= 0 else 0)
 
-    def select_preset(self, name: str) -> None:
-        """以「用户选择」语义切换下拉项；命中真实预设会发射 presetChosen。"""
-        idx = self._combo.findData(name)
-        if idx >= 0:
-            self._combo.setCurrentIndex(idx)
-
-    def set_preset_selectable(self, enabled: bool) -> None:
-        """无线优化开启时传 enabled=False，禁用预设下拉（不可选预设）；恢复时传 True。
-
-        仅阻断「选预设加载」这一动作；管理对话框（保存/改名/复制/删除）不受影响。
-        """
-        self._combo.setEnabled(bool(enabled))
-        self._combo.setToolTip("" if enabled else "无线优化开启时预设不可用")
-
-    # ---------------- 内部 ----------------
-    def _on_index_changed(self, index: int) -> None:
-        name = self._combo.currentData()
-        if name:  # 跳过空白占位项
-            self.presetChosen.emit(name)
-
-    def _open_manage(self) -> None:
-        self.manageRequested.emit()
-        dlg = PresetManageDialog(self._controller, self)
-        dlg.exec()
-        # 对话框内任意增删改查后，同步下拉（不干扰实时视图 state）
-        self.set_presets(self._controller.presets.list())
-        self.set_current(self._controller.state.get("preset_name"))
+    def set_selectable(self, enabled: bool) -> None:
+        self.combo.setEnabled(enabled)
 
 
-class PresetManageDialog(QDialog):
-    """预设 新增 / 保存（编辑）/ 另存为 / 改名 / 复制 / 删除 的对话框。
+class DialogHeader(QWidget):
+    """无边框对话框的标题行，保留可拖动的原生操作习惯。"""
 
-    含「设置」核心：按 ``PRESETTABLE_GROUPS`` 渲染分组字段复选框，勾选哪些
-    存哪些。全部经 controller 表面；复制走 ``controller.presets``（不触发
-    ``load_preset``，避免扰动当前实时视图）。
-    """
+    def __init__(self, dialog: QDialog, title: str) -> None:
+        super().__init__(dialog)
+        self._dialog = dialog
+        self._drag_offset = None
+        self.setObjectName("dialog_header")
+        self.setFixedHeight(50)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(18, 0, 10, 0)
+        title_label = QLabel(title)
+        title_label.setObjectName("dlg_title")
+        layout.addWidget(title_label)
+        layout.addStretch(1)
+        close = QPushButton("×")
+        close.setObjectName("banner_close")
+        close.setFixedSize(32, 28)
+        close.setToolTip("关闭")
+        close.clicked.connect(dialog.reject)
+        layout.addWidget(close)
 
-    def __init__(self, controller: "AppController", parent: QWidget | None = None) -> None:
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_offset = event.globalPosition().toPoint() - self._dialog.frameGeometry().topLeft()
+            event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._drag_offset is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            self._dialog.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._drag_offset = None
+        event.accept()
+
+
+class ThemedDialog(QDialog):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
+        self.setModal(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+
+class PresetListRow(QWidget):
+    editRequested = pyqtSignal(str)
+    copyRequested = pyqtSignal(str)
+    deleteRequested = pyqtSignal(str)
+
+    def __init__(self, name: str, record: dict, active: bool, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("preset_row")
+        self.setProperty("active", "true" if active else "false")
+        self.setFixedHeight(62)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 8, 8, 8)
+        layout.setSpacing(8)
+
+        text = QVBoxLayout()
+        text.setSpacing(2)
+        title = QLabel(name)
+        title.setObjectName("preset_row_title")
+        text.addWidget(title)
+        params = record.get("params", {}) if isinstance(record, dict) else {}
+        description = (record.get("meta", {}) or {}).get("description", "") if isinstance(record, dict) else ""
+        meta = f"包含 {len(params)} 项设置"
+        if description:
+            meta = f"{meta}  ·  {description}"
+        subtitle = QLabel(meta)
+        subtitle.setObjectName("preset_row_meta")
+        text.addWidget(subtitle)
+        layout.addLayout(text, 1)
+        if active:
+            badge = QLabel("当前")
+            badge.setObjectName("preset_active_badge")
+            layout.addWidget(badge)
+        for label, object_name, signal in (
+            ("编辑", "preset_edit", self.editRequested),
+            ("复制", "preset_copy", self.copyRequested),
+            ("删除", "preset_delete", self.deleteRequested),
+        ):
+            button = QPushButton(label)
+            button.setObjectName(object_name)
+            button.setFixedSize(52, 30)
+            button.clicked.connect(lambda _=False, n=name, s=signal: s.emit(n))
+            layout.addWidget(button)
+
+
+class PresetManageDialog(ThemedDialog):
+    presetsChanged = pyqtSignal()
+
+    def __init__(self, controller: AppController, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._controller = controller
-        self._current_name = ""  # 正在编辑的预设名（"" 表示新建）
-        self._key_checks: dict[str, QCheckBox] = {}
-        self._group_masters: dict[str, QCheckBox] = {}
+        self.setObjectName("manage_dialog")
+        self.setWindowTitle("预设管理")
+        self.setMinimumSize(620, 470)
+        self.resize(680, 560)
+        self._build()
 
-        self.setWindowTitle("管理预设")
-        self.setMinimumWidth(480)
-        self.setStyleSheet(THEME_QSS)
+    def _build(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(DialogHeader(self, "预设管理"))
 
-        v = QVBoxLayout(self)
-        v.setSpacing(10)
+        subtitle = QLabel("选择可复用配置。复制会创建新预设，删除前会再次确认。")
+        subtitle.setObjectName("dlg_subtitle")
+        subtitle.setWordWrap(True)
+        subtitle.setContentsMargins(18, 14, 18, 10)
+        root.addWidget(subtitle)
 
-        # 预设选择（切换要编辑/查看的预设；首项「＋ 新建预设」用于新建）
-        v.addWidget(QLabel("预设：", self))
-        self._combo = QComboBox(self)
-        self._combo.setEditable(False)
-        self._combo.setMinimumWidth(220)
-        self._combo.addItem("＋ 新建预设", "")
-        for n in controller.presets.list():
-            self._combo.addItem(n, n)
-        self._combo.currentIndexChanged[int].connect(self._on_pick)
-        v.addWidget(self._combo)
+        self.list_scroll = QScrollArea()
+        self.list_scroll.setObjectName("preset_list")
+        self.list_scroll.setWidgetResizable(True)
+        self.list_content = QWidget()
+        self.list_content.setObjectName("preset_list_content")
+        self.list = QVBoxLayout(self.list_content)
+        self.list.setContentsMargins(18, 4, 18, 12)
+        self.list.setSpacing(8)
+        self.list_scroll.setWidget(self.list_content)
+        root.addWidget(self.list_scroll, 1)
 
-        # 基本信息：名称（编辑时只读）+ 描述
-        name_row = QHBoxLayout()
-        name_row.addWidget(QLabel("名称", self))
-        self._name = QLineEdit(self)
-        self._name.setReadOnly(True)
-        name_row.addWidget(self._name, 1)
-        v.addLayout(name_row)
+        compose = QWidget()
+        compose.setObjectName("preset_compose")
+        compose_layout = QVBoxLayout(compose)
+        compose_layout.setContentsMargins(18, 12, 18, 14)
+        compose_layout.setSpacing(8)
+        self.notice = QLabel()
+        self.notice.setObjectName("dialog_notice")
+        self.notice.setVisible(False)
+        compose_layout.addWidget(self.notice)
+        new_row = QHBoxLayout()
+        new_row.setSpacing(8)
+        self.newName = QLineEdit()
+        self.newName.setPlaceholderText("将当前配置保存为新预设")
+        self.newName.setAccessibleName("新预设名称")
+        self.newName.returnPressed.connect(self._on_save_new)
+        new_row.addWidget(self.newName, 1)
+        save = QPushButton("保存当前配置")
+        save.setObjectName("launch_btn")
+        save.setFixedHeight(34)
+        save.clicked.connect(self._on_save_new)
+        new_row.addWidget(save)
+        compose_layout.addLayout(new_row)
+        root.addWidget(compose)
+        self._build_list()
 
-        desc_row = QHBoxLayout()
-        desc_row.addWidget(QLabel("描述", self))
-        self._desc = QLineEdit(self)
-        desc_row.addWidget(self._desc, 1)
-        v.addLayout(desc_row)
+    def _show_notice(self, text: str, severity: str = "error") -> None:
+        self.notice.setText(text)
+        self.notice.setProperty("severity", severity)
+        self.notice.setVisible(True)
+        self.notice.style().unpolish(self.notice)
+        self.notice.style().polish(self.notice)
 
-        # 包含字段（= 设置核心）
-        v.addWidget(QLabel("包含字段（= 设置：勾选哪些才存入此预设）", self))
-        groups_widget = QWidget(self)
-        gv = QVBoxLayout(groups_widget)
-        gv.setContentsMargins(0, 0, 0, 0)
-        for gname, keys in PRESETTABLE_GROUPS:
-            gbox = QGroupBox(gname, self)
-            gl = QVBoxLayout(gbox)
-            master = QCheckBox("全选", self)
-            gl.addWidget(master)
-            grid = QGridLayout()
-            for i, k in enumerate(keys):
-                cb = QCheckBox(_KEY_LABELS.get(k, k), self)
-                self._key_checks[k] = cb
-                grid.addWidget(cb, i // 3, i % 3)
-            gl.addLayout(grid)
-            gv.addWidget(gbox)
-            self._group_masters[gname] = master
-            master.stateChanged.connect(
-                lambda state, ks=keys: self._toggle_group(ks, state)
-            )
-        v.addWidget(groups_widget)
+    def _build_list(self) -> None:
+        while self.list.count():
+            item = self.list.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        names = self._controller.presets.list()
+        active = self._controller.state.get("preset_name", "")
+        if not names:
+            empty = QLabel("还没有预设。输入名称后即可保存当前配置。")
+            empty.setObjectName("dlg_subtitle")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.list.addWidget(empty)
+        for name in names:
+            row = PresetListRow(name, self._controller.presets.load(name) or {}, name == active)
+            row.editRequested.connect(self._on_edit)
+            row.copyRequested.connect(self._on_copy)
+            row.deleteRequested.connect(self._on_delete)
+            self.list.addWidget(row)
+        self.list.addStretch(1)
 
-        # 操作按钮
-        grid = QGridLayout()
-        grid.setSpacing(8)
-        self._save_btn = QPushButton("保存", self)
-        self._updcur_btn = QPushButton("用界面更新", self)
-        self._saveas_btn = QPushButton("另存为", self)
-        self._ren_btn = QPushButton("改名", self)
-        self._cpy_btn = QPushButton("复制", self)
-        self._del_btn = QPushButton("删除", self)
-        self._save_btn.clicked.connect(self._on_save)
-        self._updcur_btn.clicked.connect(self._on_update_current)
-        self._saveas_btn.clicked.connect(self._on_save_as)
-        self._ren_btn.clicked.connect(self._on_rename)
-        self._cpy_btn.clicked.connect(self._on_copy)
-        self._del_btn.clicked.connect(lambda: self._on_delete())
-        grid.addWidget(self._save_btn, 0, 0)
-        grid.addWidget(self._updcur_btn, 0, 1)
-        grid.addWidget(self._saveas_btn, 1, 0)
-        grid.addWidget(self._ren_btn, 1, 1)
-        grid.addWidget(self._cpy_btn, 2, 0)
-        grid.addWidget(self._del_btn, 2, 1)
-        v.addLayout(grid)
-
-        self._close_btn = QPushButton("关闭", self)
-        self._close_btn.clicked.connect(self.accept)
-        v.addWidget(self._close_btn)
-
-        # 默认进入「新建预设」
-        self._on_pick(0)
-
-    # ---------------- 内部 ----------------
-    def _checked_keys(self) -> list[str]:
-        return [k for k, cb in self._key_checks.items() if cb.isChecked()]
-
-    def _toggle_group(self, keys: tuple[str, ...], state: int) -> None:
-        checked = state != 0  # Checked/PartiallyChecked -> 全选；Unchecked -> 全不选
-        for k in keys:
-            self._key_checks[k].setChecked(checked)
-
-    def _set_all_checked(self, val: bool) -> None:
-        for cb in self._key_checks.values():
-            cb.setChecked(val)
-        for m in self._group_masters.values():
-            m.setChecked(val)
-
-    def _set_checked_from(self, params: dict) -> None:
-        for k, cb in self._key_checks.items():
-            cb.setChecked(k in params)
-
-    def _sync_group_masters(self) -> None:
-        """根据各分组内单个复选框的实际勾选，回写分组「全选」主控的三态。
-
-        用 blockSignals 掐断主控 setCheckState 触发的 stateChanged 回环
-        （否则会经 _toggle_group 把整组强制成同值，抹掉差异化勾选）。
-        """
-        for gname, keys in PRESETTABLE_GROUPS:
-            cbs = [self._key_checks[k] for k in keys if k in self._key_checks]
-            if not cbs:
-                continue
-            states = {cb.isChecked() for cb in cbs}
-            master = self._group_masters[gname]
-            master.blockSignals(True)
-            if states == {True}:
-                master.setCheckState(Qt.CheckState.Checked)
-            elif states == {False}:
-                master.setCheckState(Qt.CheckState.Unchecked)
-            else:
-                master.setCheckState(Qt.CheckState.PartiallyChecked)
-            master.blockSignals(False)
-
-    def _set_checked_except(self, excluded: set[str]) -> None:
-        """勾选「配置参数」、取消勾选「环境/设备相关字段」（新建预设默认语义）。"""
-        for k, cb in self._key_checks.items():
-            cb.setChecked(k not in excluded)
-        self._sync_group_masters()
-
-    def _on_pick(self, index: int) -> None:
-        data = self._combo.itemData(index)
-        if not data:  # 新建预设
-            self._current_name = ""
-            self._name.setReadOnly(False)
-            self._name.clear()
-            self._desc.clear()
-            # 配置字段默认勾选；环境/设备相关字段默认不勾（避免混入机器噪音）
-            self._set_checked_except(PRESETTABLE_ENV_KEYS)
+    def _on_save_new(self) -> None:
+        try:
+            name = sanitize_name(self.newName.text())
+        except ValueError as exc:
+            self._show_notice(str(exc))
             return
-        # 编辑既有预设
-        self._current_name = data
-        rec = self._controller.presets.load(data)
-        self._name.setReadOnly(True)
-        self._name.setText(data)
-        if rec is not None:
-            meta = rec.get("meta") or {}
-            self._desc.setText(meta.get("description", ""))
-            self._set_checked_from(rec.get("params") or {})
-        else:
-            self._desc.clear()
-            # 退化分支（预设在列表但文件缺失）：与新建一致，配置默认勾、环境不勾
-            self._set_checked_except(PRESETTABLE_ENV_KEYS)
-
-    def _refresh_combo(self) -> None:
-        self._combo.blockSignals(True)
-        self._combo.clear()
-        self._combo.addItem("＋ 新建预设", "")
-        for n in self._controller.presets.list():
-            self._combo.addItem(n, n)
-        self._combo.blockSignals(False)
-        # 回到新建态
-        self._on_pick(0)
-
-    # ---------------- 操作（均经 controller 表面） ----------------
-    def _on_save(self) -> None:
-        checked = self._checked_keys()
-        if self._current_name:
-            # 编辑既有：默认保留预设原值（from_current=False），仅改包含范围+描述
-            self._controller.update_preset(
-                self._current_name, checked, self._desc.text().strip()
-            )
-        else:
-            name = self._name.text().strip()
-            if not name:
-                QMessageBox.warning(
-                    self, "名称必填",
-                    "请先填写预设名称（或在上方选择「＋ 新建预设」）。",
-                )
-                return
-            # 新建同名预设：弹覆盖确认，避免静默覆盖（修复文档/实现脱节）
-            if self._controller.presets.exists(name):
-                ans = QMessageBox.question(
-                    self, "覆盖预设",
-                    f"预设「{name}」已存在，确定覆盖？",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                )
-                if ans != QMessageBox.StandardButton.Yes:
-                    return
-            self._controller.save_preset(name, checked, self._desc.text().strip())
-        self._refresh_combo()
-
-    def _on_update_current(self) -> None:
-        """把当前主窗口界面的勾选字段覆盖进编辑中的预设（from_current=True）。
-
-        仅在编辑既有预设时有意义；新建态提示先选预设。
-        """
-        if not self._current_name:
-            QMessageBox.information(
-                self, "提示",
-                "请先在上方选择一个既有预设，再用当前界面配置覆盖它。",
-            )
+        try:
+            self._controller.save_preset(name, include_keys=default_include_keys(), overwrite=False)
+        except (FileExistsError, ValueError, OSError) as exc:
+            self._show_notice(str(exc))
             return
-        checked = self._checked_keys()
-        self._controller.update_preset(
-            self._current_name, checked, self._desc.text().strip(), from_current=True
+        self.newName.clear()
+        self._show_notice(f"已保存“{name}”", "success")
+        self._build_list()
+        self.presetsChanged.emit()
+        self._controller.statusMessage.emit(f"已保存预设：{name}")
+
+    def _on_edit(self, name: str) -> None:
+        dialog = PresetEditDialog(self._controller, name, self)
+        if dialog.exec():
+            self._show_notice(f"已更新“{dialog.saved_name}”", "success")
+            self._build_list()
+            self.presetsChanged.emit()
+            self._controller.statusMessage.emit(f"已更新预设：{dialog.saved_name}")
+
+    def _on_copy(self, name: str) -> None:
+        loaded = self._controller.presets.load(name)
+        if loaded is None:
+            self._show_notice("原预设不存在，无法复制")
+            return
+        new_name = f"{name} 副本"
+        index = 1
+        while self._controller.presets.exists(new_name):
+            index += 1
+            new_name = f"{name} 副本{index}"
+        try:
+            description = (loaded.get("meta", {}) or {}).get("description", "")
+            self._controller.presets.save(new_name, loaded.get("params", {}), description, overwrite=False)
+        except (ValueError, OSError) as exc:
+            self._show_notice(f"复制失败：{exc}")
+            return
+        self._show_notice(f"已复制为“{new_name}”", "success")
+        self._build_list()
+        self.presetsChanged.emit()
+        self._controller.statusMessage.emit(f"已复制预设：{new_name}")
+
+    def _on_delete(self, name: str) -> None:
+        answer = QMessageBox.question(
+            self,
+            "删除预设",
+            f"确定删除预设“{name}”？此操作无法撤销。",
+            QMessageBox.StandardButton.Cancel | QMessageBox.StandardButton.Yes,
+            QMessageBox.StandardButton.Cancel,
         )
-        self._refresh_combo()
-
-    def _on_save_as(self) -> None:
-        checked = self._checked_keys()
-        text, ok = QInputDialog.getText(self, "另存为", "新预设名称：")
-        if ok and text.strip():
-            self._controller.save_preset(
-                text.strip(), checked, self._desc.text().strip()
-            )
-            self._refresh_combo()
-
-    def _on_rename(self) -> None:
-        if not self._current_name:
+        if answer != QMessageBox.StandardButton.Yes:
             return
-        text, ok = QInputDialog.getText(
-            self, "改名预设", f"「{self._current_name}」的新名称：",
-            text=self._current_name,
-        )
-        if ok and text.strip():
-            self._controller.rename_preset(self._current_name, text.strip())
-            self._refresh_combo()
-
-    def _on_copy(self) -> None:
-        if not self._current_name:
-            return
-        text, ok = QInputDialog.getText(
-            self, "复制预设", f"复制「{self._current_name}」为新名称："
-        )
-        if ok and text.strip():
-            data = self._controller.presets.load(self._current_name)
-            if data is not None:
-                # 复制走 controller.presets，不触发 load_preset，避免扰动视图
-                self._controller.presets.save(
-                    text.strip(),
-                    data.get("params", {}),
-                    (data.get("meta") or {}).get("description", ""),
-                )
-            self._refresh_combo()
-
-    def _on_delete(self, name: str | None = None) -> None:
-        name = name or self._current_name
-        if not name:
-            return
-        ans = QMessageBox.question(
-            self, "删除预设", f"确认删除「{name}」？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if ans == QMessageBox.StandardButton.Yes:
+        try:
             self._controller.delete_preset(name)
-            self._refresh_combo()
+        except (ValueError, OSError) as exc:
+            self._show_notice(f"删除失败：{exc}")
+            return
+        self._show_notice(f"已删除“{name}”", "success")
+        self._build_list()
+        self.presetsChanged.emit()
+        self._controller.statusMessage.emit(f"已删除预设：{name}")
+
+
+class PresetEditDialog(ThemedDialog):
+    def __init__(self, controller: AppController, name: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._controller = controller
+        self._name = name
+        self.saved_name = name
+        self.setObjectName("edit_dialog")
+        self.setWindowTitle("编辑预设" if name else "新建预设")
+        self.setMinimumSize(650, 520)
+        self.resize(720, 640)
+        self._editors: dict[str, QWidget] = {}
+        self._group_cbs: dict[str, QPushButton] = {}
+        self._group_fields: dict[str, QWidget] = {}
+        self._group_cards: dict[str, QWidget] = {}
+        self._build()
+        self._prefill()
+
+    def _build(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        root.addWidget(DialogHeader(self, self.windowTitle()))
+
+        body = QWidget()
+        body_layout = QVBoxLayout(body)
+        body_layout.setContentsMargins(18, 14, 18, 12)
+        body_layout.setSpacing(10)
+        name_row = QHBoxLayout()
+        label = QLabel("预设名称")
+        label.setObjectName("dlg_label")
+        name_row.addWidget(label)
+        self.nameEdit = QLineEdit(self._name)
+        self.nameEdit.setPlaceholderText("输入预设名称")
+        self.nameEdit.setAccessibleName("预设名称")
+        name_row.addWidget(self.nameEdit, 1)
+        body_layout.addLayout(name_row)
+        hint = QLabel("勾选需要保存的分组。未勾选的分组不会写入预设。")
+        hint.setObjectName("hint")
+        body_layout.addWidget(hint)
+        root.addWidget(body)
+
+        scroll = QScrollArea()
+        scroll.setObjectName("preset_editor_scroll")
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(18, 4, 18, 12)
+        content_layout.setSpacing(8)
+        for group in _GROUP_ORDER:
+            self._add_group(content_layout, group)
+        content_layout.addStretch(1)
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
+        footer = QWidget()
+        footer.setObjectName("preset_compose")
+        footer_layout = QHBoxLayout(footer)
+        footer_layout.setContentsMargins(18, 10, 18, 12)
+        self.notice = QLabel()
+        self.notice.setObjectName("dialog_notice")
+        self.notice.setVisible(False)
+        footer_layout.addWidget(self.notice, 1)
+        cancel = QPushButton("取消")
+        cancel.setObjectName("btn_secondary")
+        cancel.clicked.connect(self.reject)
+        footer_layout.addWidget(cancel)
+        save = QPushButton("保存修改" if self._name else "创建预设")
+        save.setObjectName("launch_btn")
+        save.clicked.connect(self._on_save)
+        footer_layout.addWidget(save)
+        root.addWidget(footer)
+
+    def _add_group(self, layout: QVBoxLayout, group: str) -> None:
+        spec = _GROUP_FIELDS[group]
+        card = QWidget()
+        card.setObjectName("dlg_group_card")
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(12, 10, 12, 10)
+        card_layout.setSpacing(8)
+        toggle = QPushButton(f"保存{spec['label']}设置")
+        toggle.setObjectName("preset_group_toggle")
+        toggle.setCheckable(True)
+        toggle.setFixedHeight(30)
+        toggle.setAccessibleName(f"保存{spec['label']}设置")
+        toggle.toggled.connect(lambda checked, g=group: self._set_group_selected(g, checked))
+        card_layout.addWidget(toggle)
+        fields = QWidget()
+        fields_layout = QVBoxLayout(fields)
+        fields_layout.setContentsMargins(0, 0, 0, 0)
+        fields_layout.setSpacing(6)
+        for key in spec["keys"]:
+            label, kind, options = _FIELD_SPEC[key]
+            if kind == "combo":
+                editor = make_combo(key, options)
+            elif kind == "line":
+                editor = make_line(key)
+            else:
+                editor = make_checkbox(key, label)
+            row = QHBoxLayout()
+            row.setSpacing(10)
+            if kind != "check":
+                field_label = QLabel(label)
+                field_label.setObjectName("fld_label")
+                field_label.setMinimumWidth(132)
+                row.addWidget(field_label)
+            row.addWidget(editor, 1)
+            fields_layout.addLayout(row)
+            self._editors[key] = editor
+        card_layout.addWidget(fields)
+        layout.addWidget(card)
+        self._group_cbs[group] = toggle
+        self._group_fields[group] = fields
+        self._group_cards[group] = card
+        self._set_group_selected(group, False)
+
+    def _set_group_selected(self, group: str, selected: bool) -> None:
+        self._group_fields[group].setEnabled(selected)
+        card = self._group_cards[group]
+        card.setProperty("checked", "true" if selected else "false")
+        card.style().unpolish(card)
+        card.style().polish(card)
+
+    def _show_notice(self, text: str) -> None:
+        self.notice.setText(text)
+        self.notice.setProperty("severity", "error")
+        self.notice.setVisible(True)
+        self.notice.style().unpolish(self.notice)
+        self.notice.style().polish(self.notice)
+
+    def _prefill(self) -> None:
+        if not self._name:
+            return
+        loaded = self._controller.presets.load(self._name)
+        if loaded is None:
+            self._show_notice("预设不存在，已按新建预设处理")
+            return
+        params = loaded.get("params", {})
+        for group, spec in _GROUP_FIELDS.items():
+            self._group_cbs[group].setChecked(any(key in params for key in spec["keys"]))
+        for key, editor in self._editors.items():
+            if key in params:
+                write_value(editor, params[key])
+
+    def _on_save(self) -> None:
+        try:
+            name = sanitize_name(self.nameEdit.text())
+        except ValueError as exc:
+            self._show_notice(str(exc))
+            return
+        selected_groups = [group for group, box in self._group_cbs.items() if box.isChecked()]
+        if not selected_groups:
+            self._show_notice("至少选择一个要保存的分组")
+            return
+        params: dict[str, object] = {}
+        for group in selected_groups:
+            for key in _GROUP_FIELDS[group]["keys"]:
+                params[key] = read_value(self._editors[key])
+        try:
+            if self._name:
+                if name != self._name:
+                    self._controller.rename_preset(self._name, name)
+                self._controller.presets.save(name, params, overwrite=True)
+            else:
+                self._controller.presets.save(name, params, overwrite=False)
+        except (FileExistsError, FileNotFoundError, ValueError, OSError) as exc:
+            self._show_notice(str(exc))
+            return
+        self.saved_name = name
+        self.accept()

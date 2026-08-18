@@ -1,4 +1,4 @@
-"""scrcpy GUI 统一组件库（T2 产物）。
+"""scrcpy-gui 统一组件库（T2 产物）。
 
 本模块是**纯视图原子构件库**，仅为 T4（6 个 Tab / 面板）与 T6（内联校验）提供可复用零件：
   (A) 字段构造工厂：make_check / make_combo / make_line / make_int / make_group
@@ -471,7 +471,7 @@ class TitleBar(QWidget):
         h = QHBoxLayout(self)
         h.setContentsMargins(12, 0, 8, 0)
         h.setSpacing(8)
-        h.addWidget(QLabel("scrcpy GUI"))
+        h.addWidget(QLabel("scrcpy-gui"))
         h.addStretch(1)
         self.min_btn = QPushButton("—")
         self.min_btn.setObjectName("title_btn")

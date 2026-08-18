@@ -131,13 +131,13 @@ def build_args(s):
         a += ["--render-fit", s["renderFit"]]
     if s.get("noSaver"):
         a += ["--disable-screensaver"]
-    if s.get("winX") is not None:
+    if s.get("winX"):  # 真值判断：空串/None 均跳过，避免拼出 --window-x 空值
         a += ["--window-x", str(s["winX"])]
-    if s.get("winY") is not None:
+    if s.get("winY"):
         a += ["--window-y", str(s["winY"])]
-    if s.get("winW") is not None:
+    if s.get("winW"):
         a += ["--window-width", str(s["winW"])]
-    if s.get("winH") is not None:
+    if s.get("winH"):
         a += ["--window-height", str(s["winH"])]
 
     return a

@@ -8,3 +8,27 @@ build/
 /x/
 local.properties
 /scrcpy-server
+
+# Python caches and local test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+scrcpy-gui/logs/
+scrcpy-gui/presets/
+scrcpy-gui/tests/screenshots/
+scrcpy-gui/tests/shots/
+scrcpy-gui/*.mp4
+scrcpy-gui/screen_*
+
+# Local scrcpy Windows runtime and capture artifacts
+/*.exe
+/*.dll
+/*.vbs
+/*_here.bat
+/*.png
+/*.mp4
+/nul
+
+# Local archive and workspace metadata
+/.workbuddy/
+/_legacy/

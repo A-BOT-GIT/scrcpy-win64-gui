@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime data and generated verification artifacts
+logs/
+presets/
+tests/*.log
+tests/l3_matrix_results.json
+tests/screenshots/
+tests/shots/
+
+# Local test scratch directories
+.*-pytest-tmp/
